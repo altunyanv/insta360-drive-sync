@@ -26,11 +26,11 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew test
 
-      - name: Assemble Debug APK
-        run: ./gradlew assembleDebug
+      - name: Assemble Compact Release APK
+        run: ./gradlew assembleRelease
 
-      - name: Upload Debug APK Artifact
+      - name: Upload V1 APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: insta360-drive-sync-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: insta360-drive-sync-v1-apk
+          path: app/build/outputs/apk/release/app-release.apk
