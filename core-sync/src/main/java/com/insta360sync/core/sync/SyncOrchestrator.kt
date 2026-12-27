@@ -6,6 +6,7 @@ import com.insta360sync.core.database.TransferSessionEntity
 import com.insta360sync.core.database.toDomain
 import com.insta360sync.core.database.toEntity
 import com.insta360sync.core.drive.DriveAccessTokenProvider
+import com.insta360sync.core.drive.DriveFolderItem
 import com.insta360sync.core.drive.GoogleDriveClient
 import com.insta360sync.core.media.Insta360ClipBundler
 import com.insta360sync.core.model.ClipFile
@@ -33,7 +34,7 @@ sealed interface SyncActionResult {
 
 /**
  * Coordinates Shizuku privileged storage, Insta360 X6 clip bundling, Room catalog state,
- * and Google Drive v3 resumable transfers with strict MD5 verification before offload.
+ * and Google Drive v3 resumable transfers with strict Safe Mode & MD5 verification guards.
  */
 class SyncOrchestrator(
     private val storageBridge: InstaStorageBridge,
@@ -48,6 +49,19 @@ class SyncOrchestrator(
 
     fun observeClips(): Flow<List<MediaClip>> =
         catalogDao.observeAllClips().map { list -> list.map { it.toDomain() } }
+
+    suspend fun listDriveFolders(parentFolderId: String = "root"): Result<List<DriveFolderItem>> =
+        runCatching { driveClient.listFolders(parentFolderId) }
+
+    suspend fun createDriveFolder(name: String, parentFolderId: String = "root"): Result<DriveFolderItem> =
+        runCatching { driveClient.createSubfolder(name, parentFolderId) }
+
+    suspend fun resolveDriveFolderFromInput(urlOrId: String): Result<DriveFolderItem> =
+        runCatching {
+            val id = GoogleDriveClient.extractFolderIdFromInput(urlOrId)
+            require(id.isNotBlank()) { "Enter a Google Drive folder URL or ID." }
+            driveClient.getFolderById(id)
+        }
 
     suspend fun reconcileCatalog(): SyncActionResult {
         val settings = prefsRepo.getCurrentSettings()
@@ -112,7 +126,6 @@ class SyncOrchestrator(
             files = bundled.flatMap { clip -> clip.files.map { it.toEntity() } }
         )
 
-        // Extract thumbnails for newly discovered local clips (non-fatal if any fail)
         if (storageBridge.status.value is StorageBridgeStatus.Connected) {
             for (clip in bundled) {
                 if (clip.thumbnailPath == null && clip.files.any { it.isLocalPresent }) {
@@ -128,7 +141,7 @@ class SyncOrchestrator(
             }
         }
 
-        return SyncActionResult.Success("Indexed ${bundled.size} clips (${localFiles.size} local files, ${remoteFiles.size} cloud files)")
+        return SyncActionResult.Success("Indexed ${bundled.size} clips (${localFiles.size} local, ${remoteFiles.size} cloud)")
     }
 
     suspend fun backupClip(
@@ -156,7 +169,6 @@ class SyncOrchestrator(
         catalogDao.updateClipState(clipId, SyncState.UPLOADING.name, null)
 
         try {
-            // Ensure preview thumbnail is cached locally while local files exist
             thumbnailExtractor.extractIfMissing(clip)?.let { extracted ->
                 catalogDao.updateClipThumbnail(clipId, extracted.thumbnailPath, extracted.durationMs)
             }
@@ -166,16 +178,30 @@ class SyncOrchestrator(
                 val absPath = file.localAbsolutePath
                     ?: throw IOException("Missing local path for ${file.fileName}")
 
-                // Guard against uploading a clip Insta360 is actively writing from the X6 camera
                 assertFileNotActivelyBeingWritten(absPath)
 
                 val localSize = storageBridge.getFileSize(absPath)
                 if (localSize < 0L) {
                     throw IOException("Local file disappeared: ${file.fileName}")
                 }
-                val localMd5 = file.localMd5 ?: storageBridge.computeMd5(absPath)
 
-                // Skip upload if already verified on Drive with identical size & MD5
+                val localMd5 = file.localMd5 ?: run {
+                    val hashProgress = TransferProgress(
+                        clipId = clipId,
+                        clipFileId = file.id,
+                        fileName = file.fileName,
+                        direction = TransferDirection.UPLOAD,
+                        bytesTransferred = 0L,
+                        totalBytes = localSize,
+                        bytesPerSecond = 0L,
+                        status = TransferStatus.RUNNING,
+                        phaseLabel = "Hashing MD5"
+                    )
+                    _activeTransfer.value = hashProgress
+                    onProgress(hashProgress)
+                    storageBridge.computeMd5(absPath)
+                }
+
                 if (file.isRemotePresent &&
                     !file.driveFileId.isNullOrBlank() &&
                     file.remoteSizeBytes == localSize &&
@@ -184,12 +210,16 @@ class SyncOrchestrator(
                     continue
                 }
 
-                val parentRelativeDir = file.relativePath.substringBeforeLast('/', "")
-                val parentFolderId = driveClient.ensureNestedFolder(rootFolderId, parentRelativeDir)
-                val existingSession = catalogDao.getTransferSession(file.id)
+                val parentFolderId = if (settings.preserveSubfoldersOnDrive) {
+                    val parentRelativeDir = file.relativePath.substringBeforeLast('/', "")
+                    driveClient.ensureNestedFolder(rootFolderId, parentRelativeDir)
+                } else {
+                    rootFolderId
+                }
 
+                val existingSession = catalogDao.getTransferSession(file.id)
                 val startTimeMs = System.currentTimeMillis()
-                var lastBytes = existingSession?.bytesTransferred ?: 0L
+                val initialBytes = existingSession?.bytesTransferred ?: 0L
 
                 val uploadResult = driveClient.uploadFileResumable(
                     fileName = file.fileName,
@@ -224,7 +254,7 @@ class SyncOrchestrator(
                     },
                     onProgress = { uploaded, total ->
                         val elapsedSec = ((System.currentTimeMillis() - startTimeMs).coerceAtLeast(1L)) / 1000.0
-                        val speed = ((uploaded - lastBytes).coerceAtLeast(0L) / elapsedSec).toLong()
+                        val speed = ((uploaded - initialBytes).coerceAtLeast(0L) / elapsedSec).toLong()
                         val progress = TransferProgress(
                             clipId = clipId,
                             clipFileId = file.id,
@@ -233,7 +263,8 @@ class SyncOrchestrator(
                             bytesTransferred = uploaded,
                             totalBytes = total,
                             bytesPerSecond = speed,
-                            status = TransferStatus.RUNNING
+                            status = TransferStatus.RUNNING,
+                            phaseLabel = "Uploading"
                         )
                         _activeTransfer.value = progress
                         onProgress(progress)
@@ -271,7 +302,7 @@ class SyncOrchestrator(
 
             catalogDao.updateClipState(clipId, SyncState.SYNCED.name, null)
             _activeTransfer.value = null
-            return SyncActionResult.Success("Backed up ${clip.displayName} and verified MD5 on Google Drive.")
+            return SyncActionResult.Success("Uploaded ${clip.displayName} and verified MD5 in Google Drive.")
         } catch (t: Throwable) {
             catalogDao.updateClipState(clipId, SyncState.ERROR.name, t.message ?: "Upload failed")
             _activeTransfer.value = null
@@ -280,10 +311,16 @@ class SyncOrchestrator(
     }
 
     /**
-     * Safely offloads (deletes) local copies ONLY after every file in the clip bundle
-     * passes a fresh remote metadata check (not trashed, matching size & MD5).
+     * Safely offloads (deletes) local copies ONLY when Safe Mode is disabled AND every file
+     * in the clip bundle passes a fresh remote Drive check (not trashed, matching size & MD5).
      */
     suspend fun offloadClip(clipId: String): SyncActionResult {
+        val settings = prefsRepo.getCurrentSettings()
+        if (settings.safeModeReadOnly) {
+            return SyncActionResult.Failure(
+                "Safe Mode (Read-Only) is ON. Disable Safe Mode in Settings before offloading local files."
+            )
+        }
         if (!tokenProvider.isSignedIn()) {
             return SyncActionResult.Failure("Connect Google Drive to verify cloud backups before offloading.")
         }
@@ -296,7 +333,6 @@ class SyncOrchestrator(
             return SyncActionResult.Failure("Clip contains no files.")
         }
 
-        // Cache thumbnail before local files are removed
         thumbnailExtractor.extractIfMissing(clip)?.let { extracted ->
             catalogDao.updateClipThumbnail(clipId, extracted.thumbnailPath, extracted.durationMs)
         }
@@ -343,10 +379,6 @@ class SyncOrchestrator(
         )
     }
 
-    /**
-     * Restores an offloaded clip back into Insta360's galleryOriginal folder using
-     * resumable Range downloads into .part staging files, MD5 verification, and atomic rename.
-     */
     suspend fun restoreClip(
         clipId: String,
         onProgress: suspend (TransferProgress) -> Unit = {}
@@ -374,7 +406,7 @@ class SyncOrchestrator(
 
         catalogDao.updateClipState(clipId, SyncState.DOWNLOADING.name, null)
 
-        val stagedFiles = mutableListOf<Triple<ClipFile, String, String>>() // (file, partPath, finalPath)
+        val stagedFiles = mutableListOf<Triple<ClipFile, String, String>>()
         val verifiedMd5ByFileId = mutableMapOf<String, String>()
 
         try {
@@ -395,7 +427,6 @@ class SyncOrchestrator(
                 val expectedSize = file.remoteSizeBytes ?: 0L
                 val resumeOffset = if (existingPartSize <= expectedSize) existingPartSize else 0L
                 val append = resumeOffset > 0L
-
                 val startTimeMs = System.currentTimeMillis()
 
                 storageBridge.openWriteStream(partPath, append).use { output ->
@@ -415,13 +446,28 @@ class SyncOrchestrator(
                                 bytesTransferred = downloaded,
                                 totalBytes = total,
                                 bytesPerSecond = speed,
-                                status = TransferStatus.RUNNING
+                                status = TransferStatus.RUNNING,
+                                phaseLabel = "Restoring"
                             )
                             _activeTransfer.value = progress
                             onProgress(progress)
                         }
                     )
                 }
+
+                val verifyProgress = TransferProgress(
+                    clipId = clipId,
+                    clipFileId = file.id,
+                    fileName = file.fileName,
+                    direction = TransferDirection.DOWNLOAD,
+                    bytesTransferred = expectedSize,
+                    totalBytes = expectedSize,
+                    bytesPerSecond = 0L,
+                    status = TransferStatus.RUNNING,
+                    phaseLabel = "Verifying MD5"
+                )
+                _activeTransfer.value = verifyProgress
+                onProgress(verifyProgress)
 
                 val downloadedMd5 = storageBridge.computeMd5(partPath)
                 if (!file.remoteMd5.isNullOrBlank() &&
@@ -435,7 +481,6 @@ class SyncOrchestrator(
                 stagedFiles.add(Triple(file, partPath, finalPath))
             }
 
-            // Atomically commit all verified .part files into galleryOriginal
             for ((file, partPath, finalPath) in stagedFiles) {
                 val renamed = storageBridge.renameFile(partPath, finalPath)
                 if (!renamed) {

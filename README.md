@@ -1,6 +1,6 @@
 # Insta360 Drive Sync (Android)
 
-An open-source Android gallery & Google Drive sync manager for **Insta360 X6** (as well as X5, X4, X3, X2, Ace, and GO series) local app storage — **without requiring root**.
+An open-source Android gallery & Google Drive sync manager for **Insta360 X6** (plus X5, X4, X3, X2, Ace, and GO series) local app storage — **without requiring root**.
 
 ## Why This Exists
 
@@ -15,59 +15,35 @@ Android Scoped Storage hides `Android/data/` from standard file managers and clo
 **Insta360 Drive Sync** solves this cleanly using:
 - **Shizuku AIDL `UserService` (`uid=2000`, no root):** Direct `ParcelFileDescriptor` streaming of multi-GB X6 `.insv` clips (8K/30fps ≈ 0.94 GB/min) with zero extra disk copies.
 - **Clip-Aware Bundling:** Automatically groups Insta360 X6 single-file `.insv` + `.lrv` preview proxies, FreeFrame `PRO_VID_` + `PRO_LRV_`, 360° `.insp` + `.dng` RAW pairs, and legacy dual-lens X3/X2 (`_00_` + `_10_` + `_01_`) clips into atomic units.
-- **Resumable Google Drive REST v3 Engine:** 8 MB chunked resumable uploads with persisted session URIs, `Range`-header resumable downloads, and narrow `drive.file` OAuth scope.
-- **Verified Offload & Atomic Restore:** Local raw files are **never deleted** until every file in the clip passes a fresh remote Drive check (`trashed=false`, matching size & MD5). Restores download to `.part` staging files, verify MD5, and atomically rename into `galleryOriginal/`.
-- **Offline Preview Cache:** Extracts lightweight WebP thumbnails from `.lrv` proxies before offloading so cloud-only clips stay visually browsable.
+- **Zero-Recompile Google Drive OAuth + Folder Picker:** Uses RFC 8252 loopback OAuth 2.0 PKCE with your own free Google Cloud **Desktop app** `client_secret_*.json` (works directly in any pre-built APK with no SHA-1 matching) and lets you browse, create, or paste any designated Google Drive upload directory.
+- **Resumable Google Drive REST v3 Engine:** 8 MB chunked resumable uploads with persisted session URIs & offset probing, plus `Range`-header resumable downloads.
+- **Read-Only Safe Mode + Verified Offload:** Safe Mode is **ON by default** so you can browse and upload X6 clips with zero risk of local deletion. When disabled, Offload requires an explicit confirmation dialog AND a fresh remote Drive check (`trashed=false`, exact size & MD5 match) on every file in the clip bundle before deleting anything.
 
 ---
 
-## Architecture
+## Quick Start (Pre-Built V1 APK)
 
-```text
-insta360-drive-sync/
-├── core-model/      # Domain models (MediaClip, ClipFile, SyncState, TransferProgress)
-├── core-media/      # Insta360 X6 / X5 / X4 / X3 filename parser & atomic clip bundler
-├── core-storage/    # InstaStorageBridge + Shizuku AIDL IInstaFileService (ParcelFileDescriptor I/O)
-├── core-database/   # Room catalog & resumable transfer sessions + DataStore settings
-├── core-drive/      # Google Drive REST API v3 chunked resumable uploader & Range downloader
-├── core-sync/       # SyncOrchestrator (MD5 offload verification, atomic restore) + WorkManager FGS
-└── app/             # Jetpack Compose Material 3 UI, Hilt DI, AppAuth OAuth 2.0 PKCE
-```
+### 1. Enable Shizuku (Unrooted Android 11–16+)
+1. Install **Shizuku** on your phone.
+2. Enable **Developer Options → Wireless Debugging** and pair/start Shizuku.
+3. Open **Insta360 Drive Sync → Settings → Grant / Reconnect**.
+4. Tap **Gallery → Scan** to see your local Insta360 X6 clips right away (read-only).
+
+### 2. Connect Google Drive & Pick Your Upload Folder (2 Minutes, No Recompile)
+1. Open [Google Cloud Console](https://console.cloud.google.com/) → create a project → enable **Google Drive API**.
+2. Open **Google Auth Platform → Audience / OAuth consent screen** → choose **External** → leave in **Testing** → add your own Gmail address under **Test users**.
+3. Open **Clients → Create Client** → select **Desktop app** → create → click **Download JSON** (`client_secret_....json`) and copy/download that JSON to your phone.
+4. In **Insta360 Drive Sync → Settings**:
+   - Tap **Import `client_secret_*.json`** (or paste Client ID & Secret).
+   - Tap **Connect Drive** → approve in your browser (click *Advanced → Continue* for your own unverified personal test app) → return to the app.
+   - Tap **Choose Drive Folder** to browse your Google Drive, create a folder (e.g. `Insta360 X6`), or paste any Drive folder link.
+5. In **Gallery**, tap any clip (or long-press to select multiple clips) and tap **Upload to Drive**.
 
 ---
 
-## Setup Guide
+## Building From Source
 
-### 1. Build the APK
 ```bash
 ./gradlew test assembleDebug
 ```
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-
-### 2. Enable Shizuku (Unrooted Android 11–16+)
-1. Install **Shizuku** on your phone.
-2. Enable **Developer Options → Wireless Debugging** and pair/start Shizuku once.
-3. Open **Insta360 Drive Sync → Settings → Grant / Reconnect**.
-4. *(Note: On unrooted Android, Shizuku stops when your phone reboots. Restart Shizuku after a reboot — paused resumable uploads/downloads resume from their exact byte offset.)*
-
-### 3. Configure Google Drive OAuth (`drive.file` scope)
-Because this is a personal/open-source sideloaded APK, bring your own free Google Cloud OAuth Client ID (no Google CASA audit needed because only the narrow `drive.file` scope is requested):
-
-1. Open [Google Cloud Console](https://console.cloud.google.com/) → create a project → enable **Google Drive API**.
-2. Configure **OAuth consent screen** (External → Testing → add your own Google account as a Test User, scope: `.../auth/drive.file`).
-3. Create an **OAuth 2.0 Client ID** of type **Android** with:
-   - Package name: `com.insta360sync`
-   - SHA-1 signing certificate fingerprint (from `./gradlew signingReport`)
-4. Either:
-   - Paste the Client ID directly inside the app under **Settings → Google Android OAuth Client ID**, **or**
-   - Put it in a local `oauth.properties` file (gitignored) before building:
-     ```properties
-     GOOGLE_OAUTH_CLIENT_ID=your-client-id.apps.googleusercontent.com
-     GOOGLE_OAUTH_REDIRECT_SCHEME=com.googleusercontent.apps.your-client-id-prefix
-     ```
-
----
-
-## Important Boundaries
-
-- **Raw footage vs. in-app edit timelines:** Restoring raw files back into `galleryOriginal/` makes clips immediately editable in the Insta360 app (tap **Reload Insta360 App** in the banner/Settings or restart Insta360). Unfinished in-app edit keyframes live in `/data/data/com.arashivision.insta360akiko/` (inaccessible without root), so this app syncs raw footage rather than unfinished Insta360 edit projects.
+Output APK: `app/build/outputs/apk/debug/app-debug.apk`.

@@ -32,6 +32,12 @@ data class DriveFileDto(
 )
 
 @Serializable
+data class DriveFolderItem(
+    val id: String,
+    val name: String
+)
+
+@Serializable
 private data class DriveFileListResponse(
     val files: List<DriveFileDto> = emptyList(),
     val nextPageToken: String? = null
@@ -58,12 +64,6 @@ data class DriveUploadResult(
 
 /**
  * Direct Google Drive REST API v3 client tailored for multi-GB Insta360 X6 .insv files.
- *
- * Key properties:
- * - Uses chunked resumable uploads (`uploadType=resumable`) with persisted session URIs
- * - Queries exact byte offsets (`Content-Range: bytes * / total`) to resume interrupted uploads
- * - Uses HTTP `Range` downloads for resumable clip restores
- * - Preserves folder hierarchy + `appProperties` for zero-config cloud re-indexing on new devices
  */
 class GoogleDriveClient(
     private val tokenProvider: DriveAccessTokenProvider,
@@ -78,6 +78,96 @@ class GoogleDriveClient(
     }
 
     private val folderIdCache = ConcurrentHashMap<String, String>()
+
+    fun clearFolderCache() {
+        folderIdCache.clear()
+    }
+
+    /**
+     * Lists child folders inside [parentFolderId] ("root" for My Drive root), sorted by name.
+     * Used by the UI Google Drive Folder Picker so the user can designate any directory.
+     */
+    suspend fun listFolders(parentFolderId: String = "root"): List<DriveFolderItem> =
+        withContext(Dispatchers.IO) {
+            val token = tokenProvider.getValidAccessToken()
+            val folders = mutableListOf<DriveFolderItem>()
+            var pageToken: String? = null
+
+            do {
+                val urlBuilder = "$apiBaseUrl/files".toHttpUrl().newBuilder()
+                    .addQueryParameter(
+                        "q",
+                        "'$parentFolderId' in parents and mimeType = '$FOLDER_MIME_TYPE' and trashed = false"
+                    )
+                    .addQueryParameter("fields", "nextPageToken,files(id,name)")
+                    .addQueryParameter("orderBy", "name")
+                    .addQueryParameter("pageSize", "200")
+                if (!pageToken.isNullOrBlank()) {
+                    urlBuilder.addQueryParameter("pageToken", pageToken)
+                }
+
+                val request = Request.Builder()
+                    .url(urlBuilder.build())
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IOException("Failed to list Drive folders (${response.code}): ${response.body?.string()}")
+                    }
+                    val parsed = json.decodeFromString<DriveFileListResponse>(response.body?.string().orEmpty())
+                    parsed.files.forEach { dto ->
+                        folders.add(DriveFolderItem(id = dto.id, name = dto.name))
+                    }
+                    pageToken = parsed.nextPageToken
+                }
+            } while (!pageToken.isNullOrBlank())
+
+            folders
+        }
+
+    /**
+     * Creates a new subfolder inside [parentFolderId] ("root" for My Drive root).
+     */
+    suspend fun createSubfolder(name: String, parentFolderId: String = "root"): DriveFolderItem =
+        withContext(Dispatchers.IO) {
+            val id = createFolder(
+                name = name.trim(),
+                parentId = if (parentFolderId == "root") null else parentFolderId
+            )
+            DriveFolderItem(id = id, name = name.trim())
+        }
+
+    /**
+     * Resolves a folder by ID (e.g. extracted from a pasted Google Drive folder URL) and verifies it exists.
+     */
+    suspend fun getFolderById(folderId: String): DriveFolderItem = withContext(Dispatchers.IO) {
+        val token = tokenProvider.getValidAccessToken()
+        val url = "$apiBaseUrl/files/$folderId".toHttpUrl().newBuilder()
+            .addQueryParameter("fields", "id,name,mimeType,trashed")
+            .build()
+
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("Cannot access Drive folder '$folderId' (${response.code}).")
+            }
+            val dto = json.decodeFromString<DriveFileDto>(response.body?.string().orEmpty())
+            if (dto.trashed) {
+                throw IOException("Drive folder '${dto.name}' is in Trash.")
+            }
+            if (dto.mimeType != FOLDER_MIME_TYPE) {
+                throw IOException("Selected Drive item '${dto.name}' is not a folder.")
+            }
+            DriveFolderItem(id = dto.id, name = dto.name)
+        }
+    }
 
     suspend fun ensureRootFolder(folderName: String): String = withContext(Dispatchers.IO) {
         val cacheKey = "root::$folderName"
@@ -138,9 +228,6 @@ class GoogleDriveClient(
             results
         }
 
-    /**
-     * Fresh remote integrity check called immediately before deleting any local file during offload.
-     */
     suspend fun getFileMetadata(driveFileId: String): RemoteFileEntry? =
         withContext(Dispatchers.IO) {
             val token = tokenProvider.getValidAccessToken()
@@ -536,6 +623,7 @@ class GoogleDriveClient(
     companion object {
         const val DEFAULT_API_BASE_URL = "https://www.googleapis.com/drive/v3"
         const val DEFAULT_UPLOAD_BASE_URL = "https://www.googleapis.com/upload/drive/v3"
+        const val DRIVE_FULL_SCOPE = "https://www.googleapis.com/auth/drive"
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
         const val DEFAULT_CHUNK_SIZE_BYTES = 8 * 1024 * 1024 // 8 MB (multiple of 256 KB)
@@ -548,6 +636,19 @@ class GoogleDriveClient(
             "id,name,mimeType,size,md5Checksum,modifiedTime,parents,trashed,appProperties"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_MEDIA_TYPE = "application/octet-stream".toMediaType()
+
+        fun extractFolderIdFromInput(rawInput: String): String {
+            val trimmed = rawInput.trim()
+            val foldersMarker = "/folders/"
+            val idx = trimmed.indexOf(foldersMarker)
+            if (idx >= 0) {
+                return trimmed.substring(idx + foldersMarker.length)
+                    .substringBefore('?')
+                    .substringBefore('/')
+                    .trim()
+            }
+            return trimmed
+        }
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

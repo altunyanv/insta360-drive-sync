@@ -174,6 +174,7 @@ data class TransferProgress(
     val totalBytes: Long,
     val bytesPerSecond: Long,
     val status: TransferStatus,
+    val phaseLabel: String = "",
     val errorMessage: String? = null
 ) {
     val fraction: Float

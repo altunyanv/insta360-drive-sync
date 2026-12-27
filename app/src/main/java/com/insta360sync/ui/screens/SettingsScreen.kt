@@ -12,12 +12,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.insta360sync.core.model.StorageBridgeStatus
 import com.insta360sync.ui.MainUiState
@@ -43,18 +51,26 @@ fun SettingsScreen(
     state: MainUiState,
     onRefreshShizuku: () -> Unit,
     onRequestShizuku: () -> Unit,
+    onImportOAuthJson: () -> Unit,
+    onSaveOAuthCredentials: (String, String) -> Unit,
     onSignInDrive: () -> Unit,
     onSignOutDrive: () -> Unit,
+    onOpenDriveFolderPicker: () -> Unit,
+    onSetSafeModeReadOnly: (Boolean) -> Unit,
+    onSetFullDriveScope: (Boolean) -> Unit,
+    onSetPreserveSubfolders: (Boolean) -> Unit,
     onSetWifiOnly: (Boolean) -> Unit,
     onSetChargingOnly: (Boolean) -> Unit,
     onSetAutoBackup: (Boolean) -> Unit,
-    onSaveOAuthClientId: (String) -> Unit,
     onSaveCustomPath: (String) -> Unit,
     onReloadInsta360: () -> Unit
 ) {
     val context = LocalContext.current
     var oauthClientIdInput by remember(state.settings.oauthClientIdOverride) {
         mutableStateOf(state.settings.oauthClientIdOverride.orEmpty())
+    }
+    var oauthClientSecretInput by remember(state.settings.oauthClientSecretOverride) {
+        mutableStateOf(state.settings.oauthClientSecretOverride.orEmpty())
     }
     var customPathInput by remember(state.settings.customGalleryPath) {
         mutableStateOf(state.settings.customGalleryPath.orEmpty())
@@ -73,7 +89,7 @@ fun SettingsScreen(
             )
         }
 
-        // 1. Shizuku Non-Root Storage Bridge
+        // 1. Shizuku Storage Bridge
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -130,7 +146,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Google Drive Account & OAuth
+        // 2. Google Drive Account & Designated Folder
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -143,7 +159,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "2. Google Drive Sync (drive.file scope)",
+                        text = "2. Google Drive Connection & Folder",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -154,33 +170,89 @@ fun SettingsScreen(
                             color = SyncedGreen
                         )
                         Text(
-                            text = "Target folder: Google Drive / ${state.settings.driveRootFolderName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Designated upload directory: ${state.settings.driveRootFolderName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
                         )
-                        OutlinedButton(onClick = onSignOutDrive) {
-                            Text("Disconnect Google Drive")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onOpenDriveFolderPicker) {
+                                Icon(Icons.Default.Folder, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Choose Drive Folder")
+                            }
+                            OutlinedButton(onClick = onSignOutDrive) {
+                                Text("Disconnect")
+                            }
                         }
                     } else {
                         Text(
-                            text = "Uses narrow app-owned folder permissions (drive.file) for personal/open-source builds.",
+                            text = "Use a free Google Cloud \"Desktop app\" OAuth client (works with any pre-built APK, zero SHA-1 or recompile needed). Download client_secret_*.json from Google Cloud Console and import it below.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        OutlinedButton(
+                            onClick = onImportOAuthJson,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Import client_secret_*.json")
+                        }
+
                         OutlinedTextField(
                             value = oauthClientIdInput,
                             onValueChange = { oauthClientIdInput = it },
-                            label = { Text("Google Android OAuth Client ID") },
+                            label = { Text("Desktop OAuth Client ID") },
                             placeholder = { Text("xxxx.apps.googleusercontent.com") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedTextField(
+                            value = oauthClientSecretInput,
+                            onValueChange = { oauthClientSecretInput = it },
+                            label = { Text("Desktop OAuth Client Secret") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        ToggleRow(
+                            title = "Browse existing Google Drive folders",
+                            subtitle = "Uses full Drive scope so you can pick any existing folder (turn off for app-created folders only)",
+                            checked = state.settings.fullDriveScope,
+                            onCheckedChange = onSetFullDriveScope
+                        )
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { onSaveOAuthClientId(oauthClientIdInput) }) {
-                                Text("Save Client ID")
+                            OutlinedButton(
+                                onClick = {
+                                    onSaveOAuthCredentials(oauthClientIdInput, oauthClientSecretInput)
+                                }
+                            ) {
+                                Text("Save Keys")
                             }
-                            Button(onClick = onSignInDrive) {
-                                Text("Connect Drive")
+                            Button(
+                                enabled = !state.isSigningInDrive,
+                                onClick = {
+                                    if (oauthClientIdInput != state.settings.oauthClientIdOverride.orEmpty() ||
+                                        oauthClientSecretInput != state.settings.oauthClientSecretOverride.orEmpty()
+                                    ) {
+                                        onSaveOAuthCredentials(oauthClientIdInput, oauthClientSecretInput)
+                                    }
+                                    onSignInDrive()
+                                }
+                            ) {
+                                if (state.isSigningInDrive) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Waiting for browser…")
+                                } else {
+                                    Text("Connect Drive")
+                                }
                             }
                         }
                     }
@@ -188,7 +260,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Transfer Rules
+        // 3. Safety & Upload Layout
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -201,10 +273,24 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Transfer & Power Rules",
+                        text = "Safety & Transfer Rules",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
+                    ToggleRow(
+                        title = "Read-Only Safe Mode (recommended first)",
+                        subtitle = "Disables all local deletions/offloads so you can safely scan and upload X6 clips",
+                        checked = state.settings.safeModeReadOnly,
+                        onCheckedChange = onSetSafeModeReadOnly
+                    )
+                    HorizontalDivider()
+                    ToggleRow(
+                        title = "Mirror Insta360 subfolder tree on Drive",
+                        subtitle = "Off = upload directly into your designated folder (restore path still saved in Drive metadata)",
+                        checked = state.settings.preserveSubfoldersOnDrive,
+                        onCheckedChange = onSetPreserveSubfolders
+                    )
+                    HorizontalDivider()
                     ToggleRow(
                         title = "Unmetered Wi-Fi only",
                         subtitle = "Recommended for Insta360 X6 8K clips (~0.94 GB/min)",
@@ -229,7 +315,7 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Advanced & Insta360 Utility
+        // 4. Advanced & Insta360 Path
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -291,6 +377,7 @@ private fun ToggleRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

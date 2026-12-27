@@ -1,13 +1,14 @@
 package com.insta360sync.ui
 
-import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.insta360sync.auth.AppAuthDriveTokenManager
+import com.insta360sync.auth.DriveAuthManager
 import com.insta360sync.core.database.SyncCatalogDao
 import com.insta360sync.core.database.SyncPreferencesRepository
 import com.insta360sync.core.database.SyncSettings
 import com.insta360sync.core.database.TransferSessionEntity
+import com.insta360sync.core.drive.DriveFolderItem
 import com.insta360sync.core.model.MediaClip
 import com.insta360sync.core.model.StorageBridgeStatus
 import com.insta360sync.core.model.StorageSummary
@@ -34,10 +35,30 @@ enum class ClipFilter(val label: String) {
     CLOUD_ONLY("Cloud Only")
 }
 
+data class DriveFolderPickerState(
+    val isVisible: Boolean = false,
+    val isLoading: Boolean = false,
+    val pathStack: List<DriveFolderItem> = listOf(DriveFolderItem(id = "root", name = "My Drive")),
+    val children: List<DriveFolderItem> = emptyList(),
+    val error: String? = null
+) {
+    val currentFolder: DriveFolderItem
+        get() = pathStack.last()
+}
+
+data class PendingOffloadConfirmation(
+    val clips: List<MediaClip>
+) {
+    val clipCount: Int get() = clips.size
+    val totalFileCount: Int get() = clips.sumOf { it.files.size }
+    val totalBytes: Long get() = clips.sumOf { it.localSizeBytes }
+}
+
 data class MainUiState(
     val storageStatus: StorageBridgeStatus = StorageBridgeStatus.ShizukuNotRunning,
     val settings: SyncSettings = SyncSettings(),
     val isDriveSignedIn: Boolean = false,
+    val isSigningInDrive: Boolean = false,
     val allClips: List<MediaClip> = emptyList(),
     val filteredClips: List<MediaClip> = emptyList(),
     val activeFilter: ClipFilter = ClipFilter.ALL,
@@ -47,7 +68,9 @@ data class MainUiState(
     val transferSessions: List<TransferSessionEntity> = emptyList(),
     val isScanning: Boolean = false,
     val snackbarMessage: String? = null,
-    val showReloadInsta360Banner: Boolean = false
+    val showReloadInsta360Banner: Boolean = false,
+    val folderPicker: DriveFolderPickerState = DriveFolderPickerState(),
+    val pendingOffload: PendingOffloadConfirmation? = null
 )
 
 @HiltViewModel
@@ -57,14 +80,17 @@ class MainViewModel @Inject constructor(
     private val workScheduler: SyncWorkScheduler,
     private val catalogDao: SyncCatalogDao,
     private val prefsRepo: SyncPreferencesRepository,
-    private val tokenManager: AppAuthDriveTokenManager
+    private val authManager: DriveAuthManager
 ) : ViewModel() {
 
     private val activeFilter = MutableStateFlow(ClipFilter.ALL)
     private val selectedClipIds = MutableStateFlow<Set<String>>(emptySet())
     private val isScanning = MutableStateFlow(false)
+    private val isSigningInDrive = MutableStateFlow(false)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val showReloadBanner = MutableStateFlow(false)
+    private val folderPickerState = MutableStateFlow(DriveFolderPickerState())
+    private val pendingOffload = MutableStateFlow<PendingOffloadConfirmation?>(null)
 
     private val primaryData = combine(
         storageBridge.status,
@@ -80,56 +106,68 @@ class MainViewModel @Inject constructor(
         activeFilter,
         selectedClipIds,
         isScanning,
-        snackbarMessage,
-        showReloadBanner
-    ) { filter, selected, scanning, snack, reload ->
-        UiControlSnapshot(filter, selected, scanning, snack, reload)
+        isSigningInDrive,
+        snackbarMessage
+    ) { filter, selected, scanning, signingIn, snack ->
+        UiControlSnapshot(filter, selected, scanning, signingIn, snack)
     }
 
-    val uiState: StateFlow<MainUiState> = combine(primaryData, uiControls) { data, controls ->
-        val filtered = when (controls.filter) {
-            ClipFilter.ALL -> data.clips
-            ClipFilter.LOCAL_ONLY -> data.clips.filter {
-                it.syncState == SyncState.LOCAL_ONLY ||
-                    it.syncState == SyncState.UPLOADING ||
-                    it.syncState == SyncState.ERROR
-            }
-            ClipFilter.SYNCED -> data.clips.filter { it.syncState == SyncState.SYNCED }
-            ClipFilter.CLOUD_ONLY -> data.clips.filter {
-                it.syncState == SyncState.CLOUD_ONLY || it.syncState == SyncState.DOWNLOADING
-            }
-        }
+    private val modalControls = combine(
+        showReloadBanner,
+        folderPickerState,
+        pendingOffload
+    ) { reload, picker, offload ->
+        ModalSnapshot(reload, picker, offload)
+    }
 
-        val summary = StorageSummary(
-            totalClips = data.clips.size,
-            localOnlyCount = data.clips.count { it.syncState == SyncState.LOCAL_ONLY },
-            syncedCount = data.clips.count { it.syncState == SyncState.SYNCED },
-            cloudOnlyCount = data.clips.count { it.syncState == SyncState.CLOUD_ONLY },
-            localUsedBytes = data.clips.sumOf { it.localSizeBytes },
-            reclaimableBytes = data.clips.filter { it.canOffload }.sumOf { it.localSizeBytes },
-            cloudTotalBytes = data.clips.sumOf { it.remoteSizeBytes }
-        )
+    val uiState: StateFlow<MainUiState> =
+        combine(primaryData, uiControls, modalControls) { data, controls, modals ->
+            val filtered = when (controls.filter) {
+                ClipFilter.ALL -> data.clips
+                ClipFilter.LOCAL_ONLY -> data.clips.filter {
+                    it.syncState == SyncState.LOCAL_ONLY ||
+                        it.syncState == SyncState.UPLOADING ||
+                        it.syncState == SyncState.ERROR
+                }
+                ClipFilter.SYNCED -> data.clips.filter { it.syncState == SyncState.SYNCED }
+                ClipFilter.CLOUD_ONLY -> data.clips.filter {
+                    it.syncState == SyncState.CLOUD_ONLY || it.syncState == SyncState.DOWNLOADING
+                }
+            }
 
-        MainUiState(
-            storageStatus = data.storageStatus,
-            settings = data.settings,
-            isDriveSignedIn = tokenManager.isSignedIn(),
-            allClips = data.clips,
-            filteredClips = filtered,
-            activeFilter = controls.filter,
-            summary = summary,
-            selectedClipIds = controls.selected,
-            activeTransfer = data.transfer,
-            transferSessions = data.sessions,
-            isScanning = controls.scanning,
-            snackbarMessage = controls.snack,
-            showReloadInsta360Banner = controls.reload
+            val summary = StorageSummary(
+                totalClips = data.clips.size,
+                localOnlyCount = data.clips.count { it.syncState == SyncState.LOCAL_ONLY },
+                syncedCount = data.clips.count { it.syncState == SyncState.SYNCED },
+                cloudOnlyCount = data.clips.count { it.syncState == SyncState.CLOUD_ONLY },
+                localUsedBytes = data.clips.sumOf { it.localSizeBytes },
+                reclaimableBytes = data.clips.filter { it.canOffload }.sumOf { it.localSizeBytes },
+                cloudTotalBytes = data.clips.sumOf { it.remoteSizeBytes }
+            )
+
+            MainUiState(
+                storageStatus = data.storageStatus,
+                settings = data.settings,
+                isDriveSignedIn = authManager.isSignedIn(),
+                isSigningInDrive = controls.signingIn,
+                allClips = data.clips,
+                filteredClips = filtered,
+                activeFilter = controls.filter,
+                summary = summary,
+                selectedClipIds = controls.selected,
+                activeTransfer = data.transfer,
+                transferSessions = data.sessions,
+                isScanning = controls.scanning,
+                snackbarMessage = controls.snack,
+                showReloadInsta360Banner = modals.reload,
+                folderPicker = modals.picker,
+                pendingOffload = modals.offload
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = MainUiState()
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = MainUiState()
-    )
 
     init {
         refreshAll()
@@ -170,33 +208,48 @@ class MainViewModel @Inject constructor(
     fun backupClips(clipIds: List<String>) {
         if (clipIds.isEmpty()) return
         viewModelScope.launch {
-            if (!tokenManager.isSignedIn()) {
+            if (!authManager.isSignedIn()) {
                 snackbarMessage.value = "Connect Google Drive in Settings first."
                 return@launch
             }
+            val folderName = uiState.value.settings.driveRootFolderName
             workScheduler.enqueueBackup(clipIds)
             clearSelection()
-            snackbarMessage.value = "Queued ${clipIds.size} clip(s) for resumable backup to Drive."
+            snackbarMessage.value = "Uploading ${clipIds.size} clip(s) to Drive / $folderName"
         }
     }
 
-    fun offloadClips(clipIds: List<String>) {
+    fun requestOffloadConfirmation(clipIds: List<String>) {
         if (clipIds.isEmpty()) return
-        viewModelScope.launch {
-            workScheduler.enqueueOffload(clipIds)
-            clearSelection()
-            showReloadBanner.value = true
-            snackbarMessage.value = "Verifying MD5 checksums on Drive before offloading ${clipIds.size} clip(s)..."
-        }
-    }
-
-    fun offloadAllSyncedClips() {
-        val syncedIds = uiState.value.allClips.filter { it.canOffload }.map { it.clipId }
-        if (syncedIds.isEmpty()) {
-            snackbarMessage.value = "No verified synced clips available to offload."
+        if (uiState.value.settings.safeModeReadOnly) {
+            snackbarMessage.value = "Safe Mode (Read-Only) is ON. Disable it in Settings to allow offloading."
             return
         }
-        offloadClips(syncedIds)
+        val targets = uiState.value.allClips.filter { it.clipId in clipIds && it.canOffload }
+        if (targets.isEmpty()) {
+            snackbarMessage.value = "Only MD5-verified Synced clips can be offloaded."
+            return
+        }
+        pendingOffload.value = PendingOffloadConfirmation(targets)
+    }
+
+    fun requestOffloadAllSyncedConfirmation() {
+        val syncedIds = uiState.value.allClips.filter { it.canOffload }.map { it.clipId }
+        requestOffloadConfirmation(syncedIds)
+    }
+
+    fun confirmPendingOffload() {
+        val pending = pendingOffload.value ?: return
+        pendingOffload.value = null
+        val ids = pending.clips.map { it.clipId }
+        workScheduler.enqueueOffload(ids)
+        clearSelection()
+        showReloadBanner.value = true
+        snackbarMessage.value = "Verifying remote Drive MD5 before offloading ${ids.size} clip(s)..."
+    }
+
+    fun dismissOffloadConfirmation() {
+        pendingOffload.value = null
     }
 
     fun restoreClips(clipIds: List<String>) {
@@ -230,29 +283,155 @@ class MainViewModel @Inject constructor(
         showReloadBanner.value = false
     }
 
-    suspend fun buildGoogleSignInIntent(): Result<Intent> = runCatching {
-        tokenManager.createSignInIntent()
+    // --- Loopback Google Drive OAuth ---
+
+    fun importOAuthClientSecretJson(uri: Uri) {
+        viewModelScope.launch {
+            authManager.importClientSecretJson(uri)
+                .onSuccess {
+                    snackbarMessage.value = "Imported Google Desktop OAuth JSON. Tap 'Connect Drive' now!"
+                }
+                .onFailure { err ->
+                    snackbarMessage.value = err.message ?: "Failed to parse client_secret.json"
+                }
+        }
     }
 
-    fun handleGoogleSignInResult(intent: Intent?) {
+    fun saveOAuthCredentials(clientId: String, clientSecret: String) {
         viewModelScope.launch {
-            val res = tokenManager.handleAuthResult(intent)
-            res.onSuccess { email ->
-                snackbarMessage.value = "Connected Google Drive as $email"
-                refreshAll()
-            }.onFailure { err ->
-                snackbarMessage.value = err.message ?: "Google Drive sign-in failed"
+            prefsRepo.setOAuthCredentials(clientId, clientSecret)
+            snackbarMessage.value = "Saved Google OAuth credentials."
+        }
+    }
+
+    fun startGoogleDriveSignIn(openBrowserUrl: suspend (String) -> Unit) {
+        if (isSigningInDrive.value) return
+        viewModelScope.launch {
+            isSigningInDrive.value = true
+            try {
+                authManager.signInViaBrowser(openBrowserUrl)
+                    .onSuccess { email ->
+                        snackbarMessage.value = "Connected Google Drive as $email"
+                        refreshAll()
+                    }
+                    .onFailure { err ->
+                        snackbarMessage.value = err.message ?: "Google Drive sign-in failed"
+                    }
+            } finally {
+                isSigningInDrive.value = false
             }
         }
     }
 
     fun signOutDrive() {
         viewModelScope.launch {
-            tokenManager.signOut()
+            authManager.signOut()
             snackbarMessage.value = "Disconnected Google Drive."
             refreshAll()
         }
     }
+
+    // --- Designated Google Drive Folder Picker ---
+
+    fun openDriveFolderPicker() {
+        if (!authManager.isSignedIn()) {
+            snackbarMessage.value = "Connect Google Drive first to pick a target folder."
+            return
+        }
+        val root = DriveFolderItem(id = "root", name = "My Drive")
+        folderPickerState.value = DriveFolderPickerState(
+            isVisible = true,
+            isLoading = true,
+            pathStack = listOf(root)
+        )
+        loadDriveFolderChildren(root.id)
+    }
+
+    fun browseIntoDriveFolder(folder: DriveFolderItem) {
+        folderPickerState.update { state ->
+            state.copy(
+                isLoading = true,
+                pathStack = state.pathStack + folder,
+                error = null
+            )
+        }
+        loadDriveFolderChildren(folder.id)
+    }
+
+    fun navigateDriveFolderUp() {
+        val currentStack = folderPickerState.value.pathStack
+        if (currentStack.size <= 1) return
+        val newStack = currentStack.dropLast(1)
+        folderPickerState.update { state ->
+            state.copy(isLoading = true, pathStack = newStack, error = null)
+        }
+        loadDriveFolderChildren(newStack.last().id)
+    }
+
+    fun createDriveSubfolder(name: String) {
+        val parent = folderPickerState.value.currentFolder
+        viewModelScope.launch {
+            folderPickerState.update { it.copy(isLoading = true, error = null) }
+            orchestrator.createDriveFolder(name, parent.id)
+                .onSuccess { created ->
+                    browseIntoDriveFolder(created)
+                }
+                .onFailure { err ->
+                    folderPickerState.update {
+                        it.copy(isLoading = false, error = err.message ?: "Failed to create folder")
+                    }
+                }
+        }
+    }
+
+    fun selectCurrentDriveFolder() {
+        val chosen = folderPickerState.value.currentFolder
+        val displayPath = folderPickerState.value.pathStack.joinToString(" / ") { it.name }
+        viewModelScope.launch {
+            prefsRepo.setDriveRootFolder(folderId = chosen.id, folderName = displayPath)
+            folderPickerState.value = DriveFolderPickerState(isVisible = false)
+            snackbarMessage.value = "Designated upload directory: $displayPath"
+            refreshAll()
+        }
+    }
+
+    fun selectDriveFolderByUrlOrId(rawInput: String) {
+        viewModelScope.launch {
+            folderPickerState.update { it.copy(isLoading = true, error = null) }
+            orchestrator.resolveDriveFolderFromInput(rawInput)
+                .onSuccess { folder ->
+                    prefsRepo.setDriveRootFolder(folderId = folder.id, folderName = folder.name)
+                    folderPickerState.value = DriveFolderPickerState(isVisible = false)
+                    snackbarMessage.value = "Designated upload directory: ${folder.name}"
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    folderPickerState.update {
+                        it.copy(isLoading = false, error = err.message ?: "Could not open folder ID")
+                    }
+                }
+        }
+    }
+
+    fun closeDriveFolderPicker() {
+        folderPickerState.value = DriveFolderPickerState(isVisible = false)
+    }
+
+    private fun loadDriveFolderChildren(parentId: String) {
+        viewModelScope.launch {
+            orchestrator.listDriveFolders(parentId)
+                .onSuccess { folders ->
+                    folderPickerState.update { it.copy(isLoading = false, children = folders, error = null) }
+                }
+                .onFailure { err ->
+                    folderPickerState.update {
+                        it.copy(isLoading = false, error = err.message ?: "Failed to load Drive folders")
+                    }
+                }
+        }
+    }
+
+    // --- Settings Toggles ---
 
     fun setWifiOnly(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setWifiOnly(enabled) }
@@ -266,11 +445,23 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { prefsRepo.setAutoBackupEnabled(enabled) }
     }
 
-    fun saveOAuthClientId(clientId: String) {
+    fun setSafeModeReadOnly(enabled: Boolean) {
         viewModelScope.launch {
-            prefsRepo.setOAuthClientIdOverride(clientId)
-            snackbarMessage.value = "Saved Google OAuth Client ID."
+            prefsRepo.setSafeModeReadOnly(enabled)
+            snackbarMessage.value = if (enabled) {
+                "Safe Mode ON: local Insta360 deletions are disabled."
+            } else {
+                "Safe Mode OFF: verified offload is now enabled (with confirmation)."
+            }
         }
+    }
+
+    fun setFullDriveScope(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setFullDriveScope(enabled) }
+    }
+
+    fun setPreserveSubfoldersOnDrive(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setPreserveSubfoldersOnDrive(enabled) }
     }
 
     fun saveCustomGalleryPath(path: String) {
@@ -301,7 +492,13 @@ class MainViewModel @Inject constructor(
         val filter: ClipFilter,
         val selected: Set<String>,
         val scanning: Boolean,
-        val snack: String?,
-        val reload: Boolean
+        val signingIn: Boolean,
+        val snack: String?
+    )
+
+    private data class ModalSnapshot(
+        val reload: Boolean,
+        val picker: DriveFolderPickerState,
+        val offload: PendingOffloadConfirmation?
     )
 }

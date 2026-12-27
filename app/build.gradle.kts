@@ -19,9 +19,9 @@ val googleOAuthClientId = oauthProps.getProperty("GOOGLE_OAUTH_CLIENT_ID")
     ?: System.getenv("GOOGLE_OAUTH_CLIENT_ID")
     ?: ""
 
-val googleOAuthRedirectScheme = oauthProps.getProperty("GOOGLE_OAUTH_REDIRECT_SCHEME")
-    ?: System.getenv("GOOGLE_OAUTH_REDIRECT_SCHEME")
-    ?: "com.insta360sync.oauth"
+val googleOAuthClientSecret = oauthProps.getProperty("GOOGLE_OAUTH_CLIENT_SECRET")
+    ?: System.getenv("GOOGLE_OAUTH_CLIENT_SECRET")
+    ?: ""
 
 android {
     namespace = "com.insta360sync"
@@ -32,11 +32,10 @@ android {
         minSdk = 30
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
-        manifestPlaceholders["appAuthRedirectScheme"] = googleOAuthRedirectScheme
         buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientId\"")
-        buildConfigField("String", "GOOGLE_OAUTH_REDIRECT_SCHEME", "\"$googleOAuthRedirectScheme\"")
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_SECRET", "\"$googleOAuthClientSecret\"")
     }
 
     buildTypes {
@@ -102,7 +101,6 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
-    implementation(libs.appauth)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
 

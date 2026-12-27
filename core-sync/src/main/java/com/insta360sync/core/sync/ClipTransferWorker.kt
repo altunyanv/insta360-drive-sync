@@ -50,9 +50,14 @@ class ClipTransferWorker @AssistedInject constructor(
             ACTION_BACKUP -> {
                 for (clipId in clipIds) {
                     val res = orchestrator.backupClip(clipId) { progress ->
+                        val isHashing = progress.phaseLabel.contains("MD5", ignoreCase = true)
                         val pct = (progress.fraction * 100).toInt()
-                        val label = "Backing up ${progress.fileName} ($pct%)"
-                        setForeground(createForegroundInfo(label, pct, 100, false))
+                        val label = if (isHashing) {
+                            "${progress.phaseLabel}: ${progress.fileName}"
+                        } else {
+                            "Uploading ${progress.fileName} ($pct%)"
+                        }
+                        setForeground(createForegroundInfo(label, pct, 100, isHashing))
                     }
                     if (res is SyncActionResult.Failure) {
                         anyFailure = true
@@ -73,9 +78,15 @@ class ClipTransferWorker @AssistedInject constructor(
             ACTION_RESTORE -> {
                 for (clipId in clipIds) {
                     val res = orchestrator.restoreClip(clipId) { progress ->
+                        val isVerifying = progress.phaseLabel.contains("MD5", ignoreCase = true)
                         val pct = (progress.fraction * 100).toInt()
-                        val verb = if (progress.direction == TransferDirection.DOWNLOAD) "Restoring" else "Syncing"
-                        setForeground(createForegroundInfo("$verb ${progress.fileName} ($pct%)", pct, 100, false))
+                        val label = if (isVerifying) {
+                            "${progress.phaseLabel}: ${progress.fileName}"
+                        } else {
+                            val verb = if (progress.direction == TransferDirection.DOWNLOAD) "Restoring" else "Syncing"
+                            "$verb ${progress.fileName} ($pct%)"
+                        }
+                        setForeground(createForegroundInfo(label, pct, 100, isVerifying))
                     }
                     if (res is SyncActionResult.Failure) {
                         anyFailure = true

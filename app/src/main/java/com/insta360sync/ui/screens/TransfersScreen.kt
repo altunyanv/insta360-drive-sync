@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +55,7 @@ fun TransfersScreen(
         val active = state.activeTransfer
         if (active != null) {
             item {
+                val isHashing = active.phaseLabel.contains("MD5", ignoreCase = true)
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(16.dp)
@@ -84,39 +85,59 @@ fun TransfersScreen(
                                     contentDescription = null,
                                     tint = if (active.direction == TransferDirection.UPLOAD) InstaAmber else CloudBlue
                                 )
-                                Text(
-                                    text = active.fileName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column {
+                                    Text(
+                                        text = active.fileName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (active.phaseLabel.isNotBlank()) {
+                                        Text(
+                                            text = active.phaseLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = InstaAmber
+                                        )
+                                    }
+                                }
                             }
                             Text(
-                                text = "${(active.fraction * 100).toInt()}%",
+                                text = if (isHashing) "MD5…" else "${(active.fraction * 100).toInt()}%",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
                         }
 
-                        LinearProgressIndicator(
-                            progress = { active.fraction },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (isHashing) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { active.fraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val detailText = if (isHashing) {
+                                "Computing MD5 checksum (${formatSize(active.totalBytes)})..."
+                            } else {
+                                "${formatSize(active.bytesTransferred)} / ${formatSize(active.totalBytes)} · ${formatSize(active.bytesPerSecond)}/s"
+                            }
                             Text(
-                                text = "${formatSize(active.bytesTransferred)} / ${formatSize(active.totalBytes)} · ${formatSize(active.bytesPerSecond)}/s",
+                                text = detailText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
                             )
+                            Spacer(Modifier.width(8.dp))
                             OutlinedButton(onClick = onCancelTransfers) {
                                 Icon(Icons.Default.PauseCircle, null)
-                                Spacer(Modifier.height(0.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text("Pause")
                             }
                         }
@@ -141,7 +162,7 @@ fun TransfersScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Multi-GB Insta360 X6 uploads and restores run as resumable chunked transfers in the background.",
+                            text = "Multi-GB Insta360 X6 uploads and restores run as resumable 8 MB chunked transfers in the background.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

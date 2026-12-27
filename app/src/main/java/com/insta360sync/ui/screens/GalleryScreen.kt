@@ -33,8 +33,10 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WarningAmber
@@ -90,6 +92,7 @@ fun GalleryScreen(
     onRefresh: () -> Unit,
     onRequestShizuku: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDriveFolderPicker: () -> Unit,
     onFilterSelected: (ClipFilter) -> Unit,
     onToggleSelect: (String) -> Unit,
     onClearSelection: () -> Unit,
@@ -101,6 +104,7 @@ fun GalleryScreen(
     onDismissReloadBanner: () -> Unit
 ) {
     var detailClip by remember { mutableStateOf<MediaClip?>(null) }
+    val safeMode = state.settings.safeModeReadOnly
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyVerticalGrid(
@@ -125,7 +129,6 @@ fun GalleryScreen(
                 }
             }
 
-            // Shizuku / Drive Health Banner
             if (state.storageStatus !is StorageBridgeStatus.Connected || !state.isDriveSignedIn) {
                 item(span = { GridItemSpan(2) }) {
                     SetupHealthBanner(
@@ -137,7 +140,6 @@ fun GalleryScreen(
                 }
             }
 
-            // Optional Insta360 Reload Prompt after Restore / Offload
             if (state.showReloadInsta360Banner) {
                 item(span = { GridItemSpan(2) }) {
                     Card(
@@ -150,11 +152,7 @@ fun GalleryScreen(
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = null,
-                                tint = InstaAmber
-                            )
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = InstaAmber)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -175,16 +173,15 @@ fun GalleryScreen(
                 }
             }
 
-            // Storage Dashboard Card
             item(span = { GridItemSpan(2) }) {
                 StorageDashboardCard(
                     state = state,
                     onRefresh = onRefresh,
+                    onOpenDriveFolderPicker = onOpenDriveFolderPicker,
                     onOffloadAllSynced = onOffloadAllSynced
                 )
             }
 
-            // Filter Chips
             item(span = { GridItemSpan(2) }) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(ClipFilter.entries) { filter ->
@@ -224,7 +221,6 @@ fun GalleryScreen(
             }
         }
 
-        // Batch Multi-Select Action Bar
         if (state.selectedClipIds.isNotEmpty()) {
             val selectedClips = state.allClips.filter { it.clipId in state.selectedClipIds }
             Surface(
@@ -250,10 +246,10 @@ fun GalleryScreen(
                             Button(onClick = { onBackup(selectedClips.filter { it.canBackup }.map { it.clipId }) }) {
                                 Icon(Icons.Default.CloudUpload, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Back Up")
+                                Text("Upload")
                             }
                         }
-                        if (selectedClips.any { it.canOffload }) {
+                        if (!safeMode && selectedClips.any { it.canOffload }) {
                             OutlinedButton(onClick = { onOffload(selectedClips.filter { it.canOffload }.map { it.clipId }) }) {
                                 Icon(Icons.Default.CleaningServices, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -277,11 +273,12 @@ fun GalleryScreen(
     }
 
     detailClip?.let { clip ->
-        // Keep detail sheet live-updated if clip state changes in Room
         val liveClip = state.allClips.firstOrNull { it.clipId == clip.clipId } ?: clip
         ModalBottomSheet(onDismissRequest = { detailClip = null }) {
             ClipDetailSheetContent(
                 clip = liveClip,
+                safeModeReadOnly = safeMode,
+                driveFolderName = state.settings.driveRootFolderName,
                 onBackup = {
                     onBackup(listOf(liveClip.clipId))
                     detailClip = null
@@ -316,7 +313,7 @@ private fun SetupHealthBanner(
                 Icon(Icons.Default.WarningAmber, contentDescription = null, tint = InstaAmber)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Setup Required",
+                    text = "Setup Checklist",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -324,11 +321,11 @@ private fun SetupHealthBanner(
 
             val shizukuText = when (storageStatus) {
                 StorageBridgeStatus.ShizukuNotInstalled ->
-                    "1. Install Shizuku to access Insta360's hidden Android/data gallery without root."
+                    "1. Install Shizuku to read Insta360's hidden Android/data gallery without root."
                 StorageBridgeStatus.ShizukuNotRunning ->
-                    "1. Start Shizuku via Android Wireless Debugging (required once after phone reboot)."
+                    "1. Start Shizuku via Wireless Debugging (needed once after reboot)."
                 StorageBridgeStatus.PermissionRequired ->
-                    "1. Grant Shizuku permission so this app can read/write galleryOriginal."
+                    "1. Grant Shizuku permission so this app can inspect galleryOriginal."
                 StorageBridgeStatus.Connecting -> "1. Connecting to Shizuku storage bridge..."
                 is StorageBridgeStatus.Error -> "1. Shizuku error: ${storageStatus.message}"
                 is StorageBridgeStatus.Connected -> "1. Shizuku bridge connected."
@@ -337,7 +334,7 @@ private fun SetupHealthBanner(
 
             if (!isDriveSignedIn) {
                 Text(
-                    "2. Connect Google Drive in Settings to enable resumable backup & offload.",
+                    "2. Import your Google Cloud Desktop client_secret.json in Settings and connect Drive.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -360,6 +357,7 @@ private fun SetupHealthBanner(
 private fun StorageDashboardCard(
     state: MainUiState,
     onRefresh: () -> Unit,
+    onOpenDriveFolderPicker: () -> Unit,
     onOffloadAllSynced: () -> Unit
 ) {
     Card(
@@ -372,14 +370,41 @@ private fun StorageDashboardCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Insta360 X6 Gallery",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (state.settings.safeModeReadOnly) {
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                color = SyncedGreen.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Shield,
+                                        contentDescription = null,
+                                        tint = SyncedGreen,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = "Safe Mode",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SyncedGreen
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Text(
-                        text = "Insta360 X6 Gallery",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${state.summary.totalClips} clips tracked",
+                        text = "${state.summary.totalClips} clips · Long-press cards to multi-select",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -387,22 +412,61 @@ private fun StorageDashboardCard(
                 OutlinedButton(onClick = onRefresh) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Rescan")
+                    Text("Scan")
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            if (state.isDriveSignedIn) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = InstaAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Drive target: ${state.settings.driveRootFolderName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(onClick = onOpenDriveFolderPicker) {
+                            Text("Change")
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 MetricStat("On Phone", formatSize(state.summary.localUsedBytes), InstaAmber)
-                MetricStat("Reclaimable", formatSize(state.summary.reclaimableBytes), SyncedGreen)
+                MetricStat("Synced", formatSize(state.summary.reclaimableBytes), SyncedGreen)
                 MetricStat("In Drive", formatSize(state.summary.cloudTotalBytes), CloudBlue)
             }
 
-            if (state.summary.reclaimableBytes > 0L) {
+            if (!state.settings.safeModeReadOnly && state.summary.reclaimableBytes > 0L) {
                 Spacer(Modifier.height(14.dp))
                 Button(
                     onClick = onOffloadAllSynced,
@@ -476,7 +540,6 @@ private fun ClipGridCard(
                     )
                 }
 
-                // Bottom gradient scrim
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -487,7 +550,6 @@ private fun ClipGridCard(
                         )
                 )
 
-                // Top-left media type tag
                 Surface(
                     color = Color.Black.copy(alpha = 0.65f),
                     shape = RoundedCornerShape(8.dp),
@@ -510,7 +572,6 @@ private fun ClipGridCard(
                     )
                 }
 
-                // Top-right sync status badge (or selection checkmark)
                 if (selectionActive) {
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
@@ -530,7 +591,6 @@ private fun ClipGridCard(
                     )
                 }
 
-                // Bottom-left size & file bundle count
                 Text(
                     text = "${formatSize(clip.totalSizeBytes)} · ${clip.files.size} files",
                     style = MaterialTheme.typography.labelSmall,
@@ -588,6 +648,8 @@ private fun SyncStatusBadge(state: SyncState, modifier: Modifier = Modifier) {
 @Composable
 private fun ClipDetailSheetContent(
     clip: MediaClip,
+    safeModeReadOnly: Boolean,
+    driveFolderName: String,
     onBackup: () -> Unit,
     onOffload: () -> Unit,
     onRestore: () -> Unit
@@ -607,6 +669,11 @@ private fun ClipDetailSheetContent(
             text = "${formatDate(clip.captureTimeMs)} · ${formatSize(clip.totalSizeBytes)} · ${clip.syncState.name}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "Upload destination: Google Drive / $driveFolderName",
+            style = MaterialTheme.typography.labelSmall,
+            color = InstaAmber
         )
 
         if (!clip.lastError.isNullOrBlank()) {
@@ -668,14 +735,18 @@ private fun ClipDetailSheetContent(
                 Button(onClick = onBackup, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.CloudUpload, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Back Up")
+                    Text("Upload to Drive")
                 }
             }
             if (clip.canOffload) {
-                OutlinedButton(onClick = onOffload, modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    enabled = !safeModeReadOnly,
+                    onClick = onOffload,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.Default.CleaningServices, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Offload")
+                    Text(if (safeModeReadOnly) "Offload (Safe Mode)" else "Offload")
                 }
             }
             if (clip.canRestore) {
@@ -722,7 +793,7 @@ private fun EmptyGalleryPlaceholder(
                 fontWeight = FontWeight.SemiBold
             )
             val hint = if (storageStatus is StorageBridgeStatus.Connected) {
-                "Download footage from your Insta360 X6 into the Insta360 app, or sign in to Google Drive to view cloud-offloaded clips."
+                "Download footage from your Insta360 X6 into the Insta360 app, or connect Google Drive to view cloud clips."
             } else {
                 "Connect Shizuku in Settings so this app can inspect Android/data/com.arashivision.insta360akiko/."
             }

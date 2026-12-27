@@ -2,12 +2,13 @@ package com.insta360sync.di
 
 import android.content.Context
 import androidx.room.Room
-import com.insta360sync.auth.AppAuthDriveTokenManager
+import com.insta360sync.auth.DriveAuthManager
 import com.insta360sync.core.database.SyncCatalogDao
 import com.insta360sync.core.database.SyncCatalogDatabase
 import com.insta360sync.core.database.SyncPreferencesRepository
 import com.insta360sync.core.drive.DriveAccessTokenProvider
 import com.insta360sync.core.drive.GoogleDriveClient
+import com.insta360sync.core.drive.LoopbackGoogleOAuthClient
 import com.insta360sync.core.storage.InstaStorageBridge
 import com.insta360sync.core.storage.shizuku.ShizukuStorageBridge
 import com.insta360sync.core.sync.ClipThumbnailExtractor
@@ -28,6 +29,11 @@ object AppModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(): OkHttpClient = GoogleDriveClient.defaultHttpClient()
+
+    @Provides
+    @Singleton
+    fun provideLoopbackOAuthClient(httpClient: OkHttpClient): LoopbackGoogleOAuthClient =
+        LoopbackGoogleOAuthClient(httpClient = httpClient)
 
     @Provides
     @Singleton
@@ -53,15 +59,15 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideAppAuthTokenManager(
+    fun provideDriveAuthManager(
         @ApplicationContext context: Context,
         prefsRepo: SyncPreferencesRepository,
-        httpClient: OkHttpClient
-    ): AppAuthDriveTokenManager = AppAuthDriveTokenManager(context, prefsRepo, httpClient)
+        oauthClient: LoopbackGoogleOAuthClient
+    ): DriveAuthManager = DriveAuthManager(context, prefsRepo, oauthClient)
 
     @Provides
     @Singleton
-    fun provideDriveAccessTokenProvider(manager: AppAuthDriveTokenManager): DriveAccessTokenProvider =
+    fun provideDriveAccessTokenProvider(manager: DriveAuthManager): DriveAccessTokenProvider =
         manager
 
     @Provides
