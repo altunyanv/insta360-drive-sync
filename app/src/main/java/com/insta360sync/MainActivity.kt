@@ -56,6 +56,10 @@ import kotlinx.coroutines.withContext
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @javax.inject.Inject
+    lateinit var driveAuthManager: com.insta360sync.auth.DriveAuthManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -63,6 +67,16 @@ class MainActivity : ComponentActivity() {
                 Insta360DriveSyncRoot()
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        driveAuthManager.setAppForeground(true)
+    }
+
+    override fun onPause() {
+        driveAuthManager.setAppForeground(false)
+        super.onPause()
     }
 }
 

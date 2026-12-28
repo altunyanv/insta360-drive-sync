@@ -9,6 +9,7 @@ import com.insta360sync.core.drive.GoogleDesktopOAuthCredentials
 import com.insta360sync.core.drive.LoopbackGoogleOAuthClient
 import com.insta360sync.core.drive.OAuthTokenSet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -48,6 +49,12 @@ class DriveAuthManager(
             }
         }
 
+    private val isAppForeground = kotlinx.coroutines.flow.MutableStateFlow(true)
+
+    fun setAppForeground(foreground: Boolean) {
+        isAppForeground.value = foreground
+    }
+
     suspend fun signInViaBrowser(
         openBrowserUrl: suspend (authUrl: String) -> Unit
     ): Result<String> = runCatching {
@@ -59,6 +66,13 @@ class DriveAuthManager(
         val (tokens, email) = oauthClient.authorizeViaLoopback(
             credentials = creds,
             fullDriveScope = settings.fullDriveScope,
+            waitForForeground = {
+                // Wait up to 60s for the user/deep-link to return to our app so Android restores foreground DNS
+                kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                    isAppForeground.first { it }
+                }
+                kotlinx.coroutines.delay(350L)
+            },
             openBrowserUrl = openBrowserUrl
         )
         saveTokens(tokens)

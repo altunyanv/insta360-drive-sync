@@ -31,8 +31,8 @@ android {
         applicationId = "com.insta360sync"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.0.1"
 
         ndk {
             // Covers all real Android 11–16+ devices while keeping APK compact (< 8 MB)

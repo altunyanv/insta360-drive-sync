@@ -85,6 +85,7 @@ class LoopbackGoogleOAuthClient(
         credentials: GoogleDesktopOAuthCredentials,
         fullDriveScope: Boolean,
         timeoutMs: Int = 180_000,
+        waitForForeground: suspend () -> Unit = {},
         openBrowserUrl: suspend (authUrl: String) -> Unit
     ): Pair<OAuthTokenSet, String?> = withContext(Dispatchers.IO) {
         val codeVerifier = generateCodeVerifier()
@@ -96,14 +97,14 @@ class LoopbackGoogleOAuthClient(
             "${GoogleDriveClient.DRIVE_FILE_SCOPE} openid email"
         }
 
-        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+        val (authCode, redirectUri) = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = timeoutMs
             val port = server.localPort
-            val redirectUri = "http://127.0.0.1:$port/callback"
+            val uri = "http://127.0.0.1:$port/callback"
 
             val authUrl = buildAuthUrl(
                 clientId = credentials.clientId,
-                redirectUri = redirectUri,
+                redirectUri = uri,
                 scope = scope,
                 state = state,
                 codeChallenge = codeChallenge
@@ -111,16 +112,21 @@ class LoopbackGoogleOAuthClient(
 
             openBrowserUrl(authUrl)
 
-            val authCode = acceptRedirectCode(server, expectedState = state)
-            val tokens = exchangeCodeForTokens(
-                credentials = credentials,
-                authCode = authCode,
-                redirectUri = redirectUri,
-                codeVerifier = codeVerifier
-            )
-            val email = fetchUserEmail(tokens.accessToken)
-            tokens to email
+            val code = acceptRedirectCode(server, expectedState = state)
+            code to uri
         }
+
+        // Wait until Android brings our app back to the foreground so background DNS restrictions don't block oauth2.googleapis.com
+        waitForForeground()
+
+        val tokens = exchangeCodeForTokensWithRetry(
+            credentials = credentials,
+            authCode = authCode,
+            redirectUri = redirectUri,
+            codeVerifier = codeVerifier
+        )
+        val email = fetchUserEmail(tokens.accessToken)
+        tokens to email
     }
 
     suspend fun refreshAccessToken(
@@ -156,6 +162,34 @@ class LoopbackGoogleOAuthClient(
                 scope = parsed.scope
             )
         }
+    }
+
+    private suspend fun exchangeCodeForTokensWithRetry(
+        credentials: GoogleDesktopOAuthCredentials,
+        authCode: String,
+        redirectUri: String,
+        codeVerifier: String
+    ): OAuthTokenSet {
+        var lastError: Throwable? = null
+        val delays = listOf(800L, 1_500L, 2_500L)
+        for (attempt in 0..delays.size) {
+            try {
+                return exchangeCodeForTokens(credentials, authCode, redirectUri, codeVerifier)
+            } catch (t: java.net.UnknownHostException) {
+                lastError = t
+                if (attempt < delays.size) {
+                    kotlinx.coroutines.delay(delays[attempt])
+                }
+            } catch (t: IOException) {
+                lastError = t
+                if (attempt < delays.size) {
+                    kotlinx.coroutines.delay(delays[attempt])
+                } else {
+                    throw t
+                }
+            }
+        }
+        throw lastError ?: IOException("Token exchange failed")
     }
 
     internal suspend fun exchangeCodeForTokens(
@@ -212,7 +246,7 @@ class LoopbackGoogleOAuthClient(
 
                 val parts = requestLine.split(' ')
                 if (parts.size < 2 || !parts[1].startsWith("/callback")) {
-                    writeHtmlResponse(client, 404, "Not Found", "Waiting for OAuth callback...")
+                    writeHtmlResponse(client, 404, "Not Found", "Waiting for OAuth callback...", includeReturnButton = false)
                     return@use
                 }
 
@@ -223,7 +257,8 @@ class LoopbackGoogleOAuthClient(
                         client,
                         400,
                         "Sign-In Canceled",
-                        "Google Drive sign-in returned an error ($error). You can return to Insta360 Drive Sync."
+                        "Google Drive sign-in returned an error ($error). You can return to Insta360 Drive Sync.",
+                        includeReturnButton = true
                     )
                     throw IOException("Google sign-in denied: $error")
                 }
@@ -235,7 +270,8 @@ class LoopbackGoogleOAuthClient(
                         client,
                         400,
                         "Invalid OAuth Response",
-                        "State validation failed. Please retry from Insta360 Drive Sync."
+                        "State validation failed. Please retry from Insta360 Drive Sync.",
+                        includeReturnButton = true
                     )
                     throw IOException("OAuth state mismatch or missing authorization code.")
                 }
@@ -243,8 +279,9 @@ class LoopbackGoogleOAuthClient(
                 writeHtmlResponse(
                     client,
                     200,
-                    "Google Drive Connected",
-                    "Authorization succeeded! You can close this tab and return to Insta360 Drive Sync."
+                    "Google Drive Authorized",
+                    "Tap the button below to return to Insta360 Drive Sync and finish connecting.",
+                    includeReturnButton = true
                 )
                 receivedCode = code
             }
@@ -252,7 +289,21 @@ class LoopbackGoogleOAuthClient(
         }
     }
 
-    private fun writeHtmlResponse(socket: java.net.Socket, statusCode: Int, title: String, message: String) {
+    private fun writeHtmlResponse(
+        socket: java.net.Socket,
+        statusCode: Int,
+        title: String,
+        message: String,
+        includeReturnButton: Boolean
+    ) {
+        val returnBlock = if (includeReturnButton) {
+            """
+                <a href="insta360sync://oauth-done" style="display:inline-block;margin-top:16px;padding:12px 24px;background:#FFC107;color:#1A1400;text-decoration:none;font-weight:700;border-radius:10px;">Return to Insta360 Drive Sync</a>
+                <script>setTimeout(function(){ window.location.href = "insta360sync://oauth-done"; }, 250);</script>
+            """.trimIndent()
+        } else {
+            ""
+        }
         val html = """
             <!doctype html>
             <html>
@@ -261,6 +312,7 @@ class LoopbackGoogleOAuthClient(
               <div style="max-width:420px;background:#161B22;padding:28px;border-radius:16px;border:1px solid #30363D;">
                 <h2 style="color:#FFC107;margin-top:0;">$title</h2>
                 <p style="line-height:1.5;color:#C9D1D9;">$message</p>
+                $returnBlock
               </div>
             </body>
             </html>
