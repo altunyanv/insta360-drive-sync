@@ -169,18 +169,36 @@ class SyncOrchestrator(
             return SyncActionResult.Failure("No local files available to back up.")
         }
 
-        val settings = prefsRepo.getCurrentSettings()
-        val rootFolderId = settings.driveRootFolderId
-            ?: driveClient.ensureRootFolder(settings.driveRootFolderName).also { id ->
-                prefsRepo.setDriveRootFolder(id, settings.driveRootFolderName)
+        if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+            storageBridge.refreshConnection()
+            if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+                val msg = "Gallery helper is stopped. Connect to Wi-Fi, enable Wireless debugging, and tap Reconnect in Settings."
+                catalogDao.updateClipState(clipId, SyncState.ERROR.name, msg)
+                return SyncActionResult.Failure(msg)
             }
+        }
 
+        val settings = prefsRepo.getCurrentSettings()
         catalogDao.updateClipState(clipId, SyncState.UPLOADING.name, null)
+        val prepProgress = TransferProgress(
+            clipId = clipId,
+            clipFileId = clip.files.firstOrNull()?.id ?: clipId,
+            fileName = clip.displayName,
+            direction = TransferDirection.UPLOAD,
+            bytesTransferred = 0L,
+            totalBytes = clip.localSizeBytes,
+            bytesPerSecond = 0L,
+            status = TransferStatus.RUNNING,
+            phaseLabel = "Preparing upload"
+        )
+        _activeTransfer.value = prepProgress
+        onProgress(prepProgress)
 
         try {
-            thumbnailExtractor.extractIfMissing(clip)?.let { extracted ->
-                catalogDao.updateClipThumbnail(clipId, extracted.thumbnailPath, extracted.durationMs)
-            }
+            val rootFolderId = settings.driveRootFolderId
+                ?: driveClient.ensureRootFolder(settings.driveRootFolderName).also { id ->
+                    prefsRepo.setDriveRootFolder(id, settings.driveRootFolderName)
+                }
 
             for (file in clip.files) {
                 if (!file.isLocalPresent) continue

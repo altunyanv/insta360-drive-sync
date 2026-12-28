@@ -187,7 +187,8 @@ private fun Insta360DriveSyncRoot(
                 )
                 1 -> TransfersScreen(
                     state = state,
-                    onCancelTransfers = viewModel::cancelTransfers
+                    onCancelTransfers = viewModel::cancelTransfers,
+                    onRetryClip = { clipId -> viewModel.backupClips(listOf(clipId)) }
                 )
                 else -> SettingsScreen(
                     state = state,

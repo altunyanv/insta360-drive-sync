@@ -14,12 +14,27 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.insta360sync.core.database.SyncPreferencesRepository
 import com.insta360sync.core.model.TransferDirection
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+
+data class TransferQueueSummary(
+    val runningCount: Int = 0,
+    val enqueuedCount: Int = 0,
+    val blockedCount: Int = 0,
+    val lastWorkerError: String? = null
+) {
+    val hasPendingWork: Boolean
+        get() = runningCount > 0 || enqueuedCount > 0 || blockedCount > 0
+}
 
 @HiltWorker
 class ClipTransferWorker @AssistedInject constructor(
@@ -43,61 +58,67 @@ class ClipTransferWorker @AssistedInject constructor(
         var anyFailure = false
         var lastError: String? = null
 
-        when (action) {
-            ACTION_RECONCILE -> {
-                val res = orchestrator.reconcileCatalog()
-                if (res is SyncActionResult.Failure) {
-                    anyFailure = true
-                    lastError = res.reason
+        try {
+            when (action) {
+                ACTION_RECONCILE -> {
+                    val res = orchestrator.reconcileCatalog()
+                    if (res is SyncActionResult.Failure) {
+                        anyFailure = true
+                        lastError = res.reason
+                    }
                 }
-            }
-            ACTION_BACKUP -> {
-                for (clipId in clipIds) {
-                    val res = orchestrator.backupClip(clipId) { progress ->
-                        val isHashing = progress.phaseLabel.contains("MD5", ignoreCase = true)
-                        val pct = (progress.fraction * 100).toInt()
-                        val label = if (isHashing) {
-                            "${progress.phaseLabel}: ${progress.fileName}"
-                        } else {
-                            "Uploading ${progress.fileName} ($pct%)"
+                ACTION_BACKUP -> {
+                    for (clipId in clipIds) {
+                        val res = orchestrator.backupClip(clipId) { progress ->
+                            val isIndeterminate = progress.phaseLabel.contains("MD5", ignoreCase = true) ||
+                                progress.phaseLabel.contains("Preparing", ignoreCase = true)
+                            val pct = (progress.fraction * 100).toInt()
+                            val label = if (isIndeterminate) {
+                                "${progress.phaseLabel}: ${progress.fileName}"
+                            } else {
+                                "Uploading ${progress.fileName} ($pct%)"
+                            }
+                            safeSetForeground(createForegroundInfo(label, pct, 100, isIndeterminate))
                         }
-                        safeSetForeground(createForegroundInfo(label, pct, 100, isHashing))
-                    }
-                    if (res is SyncActionResult.Failure) {
-                        anyFailure = true
-                        lastError = res.reason
-                    }
-                }
-            }
-            ACTION_OFFLOAD -> {
-                for (clipId in clipIds) {
-                    safeSetForeground(createForegroundInfo("Verifying MD5 & offloading clip…", 0, 100, true))
-                    val res = orchestrator.offloadClip(clipId)
-                    if (res is SyncActionResult.Failure) {
-                        anyFailure = true
-                        lastError = res.reason
-                    }
-                }
-            }
-            ACTION_RESTORE -> {
-                for (clipId in clipIds) {
-                    val res = orchestrator.restoreClip(clipId) { progress ->
-                        val isVerifying = progress.phaseLabel.contains("MD5", ignoreCase = true)
-                        val pct = (progress.fraction * 100).toInt()
-                        val label = if (isVerifying) {
-                            "${progress.phaseLabel}: ${progress.fileName}"
-                        } else {
-                            val verb = if (progress.direction == TransferDirection.DOWNLOAD) "Restoring" else "Syncing"
-                            "$verb ${progress.fileName} ($pct%)"
+                        if (res is SyncActionResult.Failure) {
+                            anyFailure = true
+                            lastError = res.reason
                         }
-                        safeSetForeground(createForegroundInfo(label, pct, 100, isVerifying))
                     }
-                    if (res is SyncActionResult.Failure) {
-                        anyFailure = true
-                        lastError = res.reason
+                }
+                ACTION_OFFLOAD -> {
+                    for (clipId in clipIds) {
+                        safeSetForeground(createForegroundInfo("Verifying MD5 & offloading clip…", 0, 100, true))
+                        val res = orchestrator.offloadClip(clipId)
+                        if (res is SyncActionResult.Failure) {
+                            anyFailure = true
+                            lastError = res.reason
+                        }
+                    }
+                }
+                ACTION_RESTORE -> {
+                    for (clipId in clipIds) {
+                        val res = orchestrator.restoreClip(clipId) { progress ->
+                            val isVerifying = progress.phaseLabel.contains("MD5", ignoreCase = true)
+                            val pct = (progress.fraction * 100).toInt()
+                            val label = if (isVerifying) {
+                                "${progress.phaseLabel}: ${progress.fileName}"
+                            } else {
+                                val verb = if (progress.direction == TransferDirection.DOWNLOAD) "Restoring" else "Syncing"
+                                "$verb ${progress.fileName} ($pct%)"
+                            }
+                            safeSetForeground(createForegroundInfo(label, pct, 100, isVerifying))
+                        }
+                        if (res is SyncActionResult.Failure) {
+                            anyFailure = true
+                            lastError = res.reason
+                        }
                     }
                 }
             }
+        } catch (t: Throwable) {
+            anyFailure = true
+            lastError = t.message ?: t.javaClass.simpleName
         }
 
         return if (anyFailure) {
@@ -176,17 +197,30 @@ class SyncWorkScheduler(
     private val workManager: WorkManager
         get() = WorkManager.getInstance(context)
 
+    fun observeQueueSummary(): Flow<TransferQueueSummary> =
+        workManager.getWorkInfosForUniqueWorkFlow(UNIQUE_TRANSFER_WORK).map { infos ->
+            val running = infos.count { it.state == WorkInfo.State.RUNNING }
+            val enqueued = infos.count { it.state == WorkInfo.State.ENQUEUED }
+            val blocked = infos.count { it.state == WorkInfo.State.BLOCKED }
+            val lastErr = infos.lastOrNull { it.state == WorkInfo.State.FAILED }
+                ?.outputData
+                ?.getString(ClipTransferWorker.KEY_ERROR)
+            TransferQueueSummary(
+                runningCount = running,
+                enqueuedCount = enqueued,
+                blockedCount = blocked,
+                lastWorkerError = lastErr
+            )
+        }
+
     suspend fun enqueueBackup(clipIds: List<String>) {
         if (clipIds.isEmpty()) return
         val settings = prefsRepo.getCurrentSettings()
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .setRequiresCharging(settings.chargingOnly)
-            .setRequiresBatteryNotLow(true)
             .build()
 
-        // NOTE: Do NOT call setExpedited() here — WorkManager throws IllegalArgumentException
-        // when setExpedited() is combined with requiresBatteryNotLow or requiresCharging!
         val req = OneTimeWorkRequestBuilder<ClipTransferWorker>()
             .setConstraints(constraints)
             .setInputData(
@@ -197,7 +231,8 @@ class SyncWorkScheduler(
             )
             .build()
 
-        workManager.enqueueUniqueWork(UNIQUE_TRANSFER_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+        val policy = chooseEnqueuePolicy()
+        workManager.enqueueUniqueWork(UNIQUE_TRANSFER_WORK, policy, req)
     }
 
     suspend fun enqueueRestore(clipIds: List<String>) {
@@ -205,7 +240,6 @@ class SyncWorkScheduler(
         val settings = prefsRepo.getCurrentSettings()
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-            .setRequiresBatteryNotLow(true)
             .build()
 
         val req = OneTimeWorkRequestBuilder<ClipTransferWorker>()
@@ -218,7 +252,8 @@ class SyncWorkScheduler(
             )
             .build()
 
-        workManager.enqueueUniqueWork(UNIQUE_TRANSFER_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+        val policy = chooseEnqueuePolicy()
+        workManager.enqueueUniqueWork(UNIQUE_TRANSFER_WORK, policy, req)
     }
 
     fun enqueueOffload(clipIds: List<String>) {
@@ -242,6 +277,20 @@ class SyncWorkScheduler(
 
     fun cancelAllTransfers() {
         workManager.cancelUniqueWork(UNIQUE_TRANSFER_WORK)
+    }
+
+    /**
+     * If a transfer is actively running, append the new request behind it.
+     * If no worker is currently running (e.g. a previous job is stuck ENQUEUED waiting for old
+     * Wi-Fi-only constraints), REPLACE so the new manual request runs immediately under current settings.
+     */
+    private suspend fun chooseEnqueuePolicy(): ExistingWorkPolicy = withContext(Dispatchers.IO) {
+        val hasRunning = runCatching {
+            workManager.getWorkInfosForUniqueWork(UNIQUE_TRANSFER_WORK)
+                .get()
+                .any { it.state == WorkInfo.State.RUNNING }
+        }.getOrDefault(false)
+        if (hasRunning) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE
     }
 
     companion object {

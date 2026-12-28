@@ -18,6 +18,7 @@ import com.insta360sync.core.storage.InstaStorageBridge
 import com.insta360sync.core.sync.SyncActionResult
 import com.insta360sync.core.sync.SyncOrchestrator
 import com.insta360sync.core.sync.SyncWorkScheduler
+import com.insta360sync.core.sync.TransferQueueSummary
 import com.insta360sync.pairing.WirelessPairingNotificationManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +67,7 @@ data class MainUiState(
     val summary: StorageSummary = StorageSummary(),
     val selectedClipIds: Set<String> = emptySet(),
     val activeTransfer: TransferProgress? = null,
+    val queueSummary: TransferQueueSummary = TransferQueueSummary(),
     val transferSessions: List<TransferSessionEntity> = emptyList(),
     val isScanning: Boolean = false,
     val snackbarMessage: String? = null,
@@ -117,9 +119,10 @@ class MainViewModel @Inject constructor(
     private val modalControls = combine(
         showReloadBanner,
         folderPickerState,
-        pendingOffload
-    ) { reload, picker, offload ->
-        ModalSnapshot(reload, picker, offload)
+        pendingOffload,
+        workScheduler.observeQueueSummary()
+    ) { reload, picker, offload, queueSummary ->
+        ModalSnapshot(reload, picker, offload, queueSummary)
     }
 
     val uiState: StateFlow<MainUiState> =
@@ -158,6 +161,7 @@ class MainViewModel @Inject constructor(
                 summary = summary,
                 selectedClipIds = controls.selected,
                 activeTransfer = data.transfer,
+                queueSummary = modals.queueSummary,
                 transferSessions = data.sessions,
                 isScanning = controls.scanning,
                 snackbarMessage = controls.snack,
@@ -267,6 +271,13 @@ class MainViewModel @Inject constructor(
                 snackbarMessage.value = "Connect Google Drive in Settings first."
                 return@launch
             }
+            if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+                storageBridge.refreshConnection()
+                if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+                    snackbarMessage.value = "Gallery helper is stopped. Connect to Wi-Fi, turn Wireless debugging ON, and tap Reconnect in Settings."
+                    return@launch
+                }
+            }
             val folderName = uiState.value.settings.driveRootFolderName
             workScheduler.enqueueBackup(clipIds)
             clearSelection()
@@ -310,6 +321,13 @@ class MainViewModel @Inject constructor(
     fun restoreClips(clipIds: List<String>) {
         if (clipIds.isEmpty()) return
         viewModelScope.launch {
+            if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+                storageBridge.refreshConnection()
+                if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+                    snackbarMessage.value = "Gallery helper is stopped. Connect to Wi-Fi, turn Wireless debugging ON, and tap Reconnect in Settings."
+                    return@launch
+                }
+            }
             workScheduler.enqueueRestore(clipIds)
             clearSelection()
             showReloadBanner.value = true
@@ -554,6 +572,7 @@ class MainViewModel @Inject constructor(
     private data class ModalSnapshot(
         val reload: Boolean,
         val picker: DriveFolderPickerState,
-        val offload: PendingOffloadConfirmation?
+        val offload: PendingOffloadConfirmation?,
+        val queueSummary: TransferQueueSummary
     )
 }
