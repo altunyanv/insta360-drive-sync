@@ -18,6 +18,7 @@ import com.insta360sync.core.storage.InstaStorageBridge
 import com.insta360sync.core.sync.SyncActionResult
 import com.insta360sync.core.sync.SyncOrchestrator
 import com.insta360sync.core.sync.SyncWorkScheduler
+import com.insta360sync.pairing.WirelessPairingNotificationManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -55,7 +56,7 @@ data class PendingOffloadConfirmation(
 }
 
 data class MainUiState(
-    val storageStatus: StorageBridgeStatus = StorageBridgeStatus.ShizukuNotRunning,
+    val storageStatus: StorageBridgeStatus = StorageBridgeStatus.PairingRequired,
     val settings: SyncSettings = SyncSettings(),
     val isDriveSignedIn: Boolean = false,
     val isSigningInDrive: Boolean = false,
@@ -76,6 +77,7 @@ data class MainUiState(
 @HiltViewModel
 class MainViewModel @Inject constructor(
     private val storageBridge: InstaStorageBridge,
+    private val pairingNotifications: WirelessPairingNotificationManager,
     private val orchestrator: SyncOrchestrator,
     private val workScheduler: SyncWorkScheduler,
     private val catalogDao: SyncCatalogDao,
@@ -187,8 +189,61 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun requestShizukuPermission() {
-        storageBridge.requestPermission()
+    // --- Built-in Wireless Debugging Pairing & Daemon Lifecycle (No Shizuku App Needed) ---
+
+    fun startGuidedWirelessPairing() {
+        pairingNotifications.startGuidedPairing()
+        snackbarMessage.value = "Pairing listener active — open Wireless debugging → Pair with code, then type the 6-digit code in our notification."
+    }
+
+    fun stopGuidedWirelessPairing() {
+        pairingNotifications.stopGuidedPairing()
+    }
+
+    fun pairManually(portStr: String, codeStr: String) {
+        val manualPort = portStr.trim().toIntOrNull()
+        viewModelScope.launch {
+            isScanning.value = true
+            try {
+                storageBridge.pairAndConnect(pairingCode = codeStr.trim(), manualPort = manualPort)
+                    .onSuccess {
+                        pairingNotifications.showConnectedSuccess()
+                        snackbarMessage.value = "Paired & connected! You can turn Wireless Debugging OFF now."
+                        orchestrator.reconcileCatalog()
+                    }
+                    .onFailure { err ->
+                        snackbarMessage.value = err.message ?: "Wireless pairing failed."
+                    }
+            } finally {
+                isScanning.value = false
+            }
+        }
+    }
+
+    fun reconnectBuiltInDaemon(manualPortStr: String? = null) {
+        val manualPort = manualPortStr?.trim()?.toIntOrNull()
+        viewModelScope.launch {
+            isScanning.value = true
+            try {
+                storageBridge.reconnectAndStartDaemon(manualConnectPort = manualPort)
+                    .onSuccess {
+                        snackbarMessage.value = "Helper connected! You can turn Wireless Debugging OFF now."
+                        orchestrator.reconcileCatalog()
+                    }
+                    .onFailure { err ->
+                        snackbarMessage.value = err.message
+                            ?: "Turn ON Wireless debugging briefly, then tap Reconnect."
+                    }
+            } finally {
+                isScanning.value = false
+            }
+        }
+    }
+
+    fun resetWirelessPairing() {
+        pairingNotifications.stopGuidedPairing()
+        storageBridge.resetPairing()
+        snackbarMessage.value = "Reset pairing state. You can pair again whenever ready."
     }
 
     fun setFilter(filter: ClipFilter) {
@@ -274,7 +329,7 @@ class MainViewModel @Inject constructor(
             snackbarMessage.value = if (stopped) {
                 "Insta360 refreshed. Re-open Insta360 to view updated gallery."
             } else {
-                "Could not stop Insta360 via Shizuku — restart Insta360 manually to refresh."
+                "Could not stop Insta360 — restart Insta360 manually to refresh."
             }
         }
     }

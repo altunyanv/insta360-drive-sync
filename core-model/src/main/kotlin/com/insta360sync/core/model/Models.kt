@@ -182,18 +182,29 @@ data class TransferProgress(
 }
 
 /**
- * Live connectivity and permission status of the Shizuku storage bridge.
+ * Live connectivity status of the built-in Wireless Debugging helper daemon (no Shizuku needed).
  */
 @Serializable
 sealed interface StorageBridgeStatus {
-    data object ShizukuNotInstalled : StorageBridgeStatus
-    data object ShizukuNotRunning : StorageBridgeStatus
-    data object PermissionRequired : StorageBridgeStatus
+    /** One-time Wireless Debugging pairing has not been completed yet. */
+    data object PairingRequired : StorageBridgeStatus
+
+    /** Pairing notification/mDNS listener is active and waiting for the 6-digit pairing code. */
+    data class PairingListening(val detectedPort: Int? = null) : StorageBridgeStatus
+
+    /** Paired previously, but the local helper daemon is stopped (e.g. after a phone reboot). */
+    data object DaemonStopped : StorageBridgeStatus
+
+    /** Connecting via Wireless Debugging and starting the local helper daemon. */
     data object Connecting : StorageBridgeStatus
+
+    /** Built-in helper daemon is running on 127.0.0.1; Wireless Debugging can safely be turned OFF. */
     data class Connected(
         val detectedGalleryDirs: List<String>,
-        val insta360Installed: Boolean
+        val insta360Installed: Boolean,
+        val daemonPort: Int
     ) : StorageBridgeStatus
+
     data class Error(val message: String) : StorageBridgeStatus
 }
 

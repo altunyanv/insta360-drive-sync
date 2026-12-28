@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,8 +50,10 @@ import com.insta360sync.ui.theme.SyncedGreen
 @Composable
 fun SettingsScreen(
     state: MainUiState,
-    onRefreshShizuku: () -> Unit,
-    onRequestShizuku: () -> Unit,
+    onStartGuidedPairing: () -> Unit,
+    onPairManually: (port: String, code: String) -> Unit,
+    onReconnectDaemon: (manualPort: String?) -> Unit,
+    onResetPairing: () -> Unit,
     onImportOAuthJson: () -> Unit,
     onSaveOAuthCredentials: (String, String) -> Unit,
     onSignInDrive: () -> Unit,
@@ -66,6 +69,11 @@ fun SettingsScreen(
     onReloadInsta360: () -> Unit
 ) {
     val context = LocalContext.current
+    var showManualPairing by remember { mutableStateOf(false) }
+    var manualPairPort by remember { mutableStateOf("") }
+    var manualPairCode by remember { mutableStateOf("") }
+    var manualConnectPort by remember { mutableStateOf("") }
+
     var oauthClientIdInput by remember(state.settings.oauthClientIdOverride) {
         mutableStateOf(state.settings.oauthClientIdOverride.orEmpty())
     }
@@ -89,7 +97,7 @@ fun SettingsScreen(
             )
         }
 
-        // 1. Shizuku Storage Bridge
+        // 1. Built-In Wireless Debugging Gallery Access (Zero Shizuku!)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -102,19 +110,30 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "1. Shizuku Storage Bridge (No Root)",
+                        text = "1. Built-In Gallery Access (No Shizuku App)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
+
                     val statusLine = when (val s = state.storageStatus) {
-                        StorageBridgeStatus.ShizukuNotInstalled -> "Status: Shizuku not installed"
-                        StorageBridgeStatus.ShizukuNotRunning -> "Status: Shizuku not running (start via Wireless Debugging)"
-                        StorageBridgeStatus.PermissionRequired -> "Status: Shizuku running — permission required"
-                        StorageBridgeStatus.Connecting -> "Status: Binding AIDL file service..."
-                        is StorageBridgeStatus.Error -> "Status: Error — ${s.message}"
+                        StorageBridgeStatus.PairingRequired ->
+                            "Status: One-time pairing required"
+                        is StorageBridgeStatus.PairingListening ->
+                            if (s.detectedPort != null) {
+                                "Status: Pairing port ${s.detectedPort} found — enter 6-digit code in notification"
+                            } else {
+                                "Status: Listening for Wireless Debugging pairing dialog…"
+                            }
+                        StorageBridgeStatus.DaemonStopped ->
+                            "Status: Paired, helper stopped (turn Wireless debugging ON briefly & tap Reconnect)"
+                        StorageBridgeStatus.Connecting ->
+                            "Status: Starting local helper daemon…"
+                        is StorageBridgeStatus.Error ->
+                            "Status: Error — ${s.message}"
                         is StorageBridgeStatus.Connected ->
-                            "Status: Connected · ${s.detectedGalleryDirs.size} gallery folder(s) detected"
+                            "Status: Connected (127.0.0.1:${s.daemonPort}) · ${s.detectedGalleryDirs.size} gallery folder(s) found"
                     }
+
                     Text(
                         text = statusLine,
                         style = MaterialTheme.typography.bodySmall,
@@ -122,6 +141,11 @@ fun SettingsScreen(
                     )
 
                     if (state.storageStatus is StorageBridgeStatus.Connected) {
+                        Text(
+                            text = "You can safely turn Wireless Debugging OFF now — our local helper stays active until your phone reboots.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         state.storageStatus.detectedGalleryDirs.forEach { dir ->
                             Text(
                                 text = dir,
@@ -129,17 +153,110 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    } else {
+                        Text(
+                            text = "How one-time pairing works: Tap 'Pair via Notification', turn ON Wireless debugging in Developer options, tap 'Pair device with pairing code', and type the 6-digit code straight into our notification.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onRequestShizuku) {
-                            Text("Grant / Reconnect")
+                        when (state.storageStatus) {
+                            StorageBridgeStatus.DaemonStopped -> {
+                                Button(onClick = { onReconnectDaemon(manualConnectPort.ifBlank { null }) }) {
+                                    Text("Reconnect")
+                                }
+                                OutlinedButton(onClick = { openDeveloperOptions(context) }) {
+                                    Text("Dev Options")
+                                }
+                            }
+                            is StorageBridgeStatus.Connected -> {
+                                OutlinedButton(onClick = { onReconnectDaemon(null) }) {
+                                    Text("Re-check")
+                                }
+                                TextButton(onClick = onResetPairing) {
+                                    Text("Reset Pairing")
+                                }
+                            }
+                            else -> {
+                                Button(
+                                    onClick = {
+                                        onStartGuidedPairing()
+                                        openDeveloperOptions(context)
+                                    }
+                                ) {
+                                    Text("Pair via Notification")
+                                }
+                                OutlinedButton(onClick = { openDeveloperOptions(context) }) {
+                                    Text("Dev Options")
+                                }
+                            }
                         }
-                        OutlinedButton(onClick = { launchShizukuOrSettings(context) }) {
-                            Text("Open Shizuku")
+                    }
+
+                    TextButton(onClick = { showManualPairing = !showManualPairing }) {
+                        Text(if (showManualPairing) "Hide manual port / code fallback" else "Manual port / code fallback (split-screen)")
+                    }
+
+                    if (showManualPairing) {
+                        HorizontalDivider()
+                        Text(
+                            text = "Manual One-Time Pair (split-screen):",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = manualPairPort,
+                                onValueChange = { manualPairPort = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Pairing Port") },
+                                placeholder = { Text("37123") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = manualPairCode,
+                                onValueChange = { manualPairCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                                label = { Text("6-Digit Code") },
+                                placeholder = { Text("123456") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-                        OutlinedButton(onClick = onRefreshShizuku) {
-                            Text("Check")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = manualPairCode.length == 6,
+                                onClick = { onPairManually(manualPairPort, manualPairCode) }
+                            ) {
+                                Text("Pair & Connect")
+                            }
+                            TextButton(onClick = onResetPairing) {
+                                Text("Reset Pairing")
+                            }
+                        }
+
+                        HorizontalDivider()
+                        Text(
+                            text = "Manual Post-Reboot Reconnect Port (optional — auto-detects if blank):",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = manualConnectPort,
+                                onValueChange = { manualConnectPort = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Connect Port") },
+                                placeholder = { Text("Auto") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(onClick = { onReconnectDaemon(manualConnectPort.ifBlank { null }) }) {
+                                Text("Connect")
+                            }
                         }
                     }
                 }
@@ -382,11 +499,15 @@ private fun ToggleRow(
     }
 }
 
-private fun launchShizukuOrSettings(context: Context) {
-    val pm = context.packageManager
-    val shizukuIntent = pm.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-        ?: pm.getLaunchIntentForPackage("moe.shizuku.privileged.api.plus")
-    val intent = shizukuIntent ?: Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }
+private fun openDeveloperOptions(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
 }

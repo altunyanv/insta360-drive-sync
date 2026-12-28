@@ -1,9 +1,12 @@
-# Keep Shizuku AIDL UserService entry point & Parcelable
--keep class com.insta360sync.core.storage.shizuku.InstaFileUserService { *; }
--keep class com.insta360sync.core.storage.IInstaFileService { *; }
--keep class com.insta360sync.core.storage.IInstaFileService$** { *; }
--keep class com.insta360sync.core.storage.RemoteFileParcel { *; }
--keep class rikka.shizuku.** { *; }
+# Keep standalone InstaFileDaemon spawned via app_process
+-keep class com.insta360sync.core.storage.daemon.InstaFileDaemon { *; }
+-keep class com.insta360sync.core.storage.daemon.InstaFileDaemon$** { *; }
+
+# Keep embedded Wireless ADB, Conscrypt TLS 1.3, and X.509 cert generator
+-keep class io.github.muntashirakon.adb.** { *; }
+-keep class org.conscrypt.** { *; }
+-keep class android.sun.security.** { *; }
+-keep class com.insta360sync.pairing.PairingReplyReceiver { *; }
 
 # Keep Kotlinx Serialization generated serializers & DTOs
 -keepattributes *Annotation*, InnerClasses
@@ -25,7 +28,9 @@
 # Keep WorkManager HiltWorker constructors
 -keep class com.insta360sync.core.sync.ClipTransferWorker { *; }
 
-# Suppress benign optional OkHttp / Coroutines warnings
+# Suppress benign optional warnings from OkHttp / BouncyCastle / Conscrypt / Sun Security
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+-dontwarn android.sun.security.**
+-dontwarn javax.naming.**

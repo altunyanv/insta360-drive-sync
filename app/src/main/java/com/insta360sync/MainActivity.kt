@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -75,7 +76,7 @@ private fun Insta360DriveSyncRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    // Request Android 13+ notification permission so background upload progress is visible
+    // Request Android 13+ notification permission (needed for inline pairing code reply + upload progress)
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { }
@@ -148,7 +149,16 @@ private fun Insta360DriveSyncRoot(
                 0 -> GalleryScreen(
                     state = state,
                     onRefresh = viewModel::refreshAll,
-                    onRequestShizuku = viewModel::requestShizukuPermission,
+                    onStartBuiltInPairing = {
+                        viewModel.startGuidedWirelessPairing()
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    onReconnectDaemon = { viewModel.reconnectBuiltInDaemon(null) },
                     onOpenSettings = { selectedTab = 2 },
                     onOpenDriveFolderPicker = viewModel::openDriveFolderPicker,
                     onFilterSelected = viewModel::setFilter,
@@ -167,8 +177,10 @@ private fun Insta360DriveSyncRoot(
                 )
                 else -> SettingsScreen(
                     state = state,
-                    onRefreshShizuku = viewModel::refreshAll,
-                    onRequestShizuku = viewModel::requestShizukuPermission,
+                    onStartGuidedPairing = viewModel::startGuidedWirelessPairing,
+                    onPairManually = viewModel::pairManually,
+                    onReconnectDaemon = viewModel::reconnectBuiltInDaemon,
+                    onResetPairing = viewModel::resetWirelessPairing,
                     onImportOAuthJson = {
                         jsonPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     },

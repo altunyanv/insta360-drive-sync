@@ -230,11 +230,7 @@ class SyncOrchestrator(
                     originalModifiedMs = file.localLastModifiedMs ?: System.currentTimeMillis(),
                     existingSessionUri = existingSession?.sessionUri,
                     openStreamAtOffset = { offset ->
-                        val stream = storageBridge.openReadStream(absPath)
-                        if (offset > 0L) {
-                            skipExact(stream, offset)
-                        }
-                        stream
+                        storageBridge.openReadStream(absPath, offset)
                     },
                     onSessionCreated = { sessionUri ->
                         catalogDao.upsertTransferSession(

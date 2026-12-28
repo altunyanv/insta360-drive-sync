@@ -90,7 +90,8 @@ import java.util.Locale
 fun GalleryScreen(
     state: MainUiState,
     onRefresh: () -> Unit,
-    onRequestShizuku: () -> Unit,
+    onStartBuiltInPairing: () -> Unit,
+    onReconnectDaemon: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDriveFolderPicker: () -> Unit,
     onFilterSelected: (ClipFilter) -> Unit,
@@ -134,7 +135,8 @@ fun GalleryScreen(
                     SetupHealthBanner(
                         storageStatus = state.storageStatus,
                         isDriveSignedIn = state.isDriveSignedIn,
-                        onRequestShizuku = onRequestShizuku,
+                        onStartBuiltInPairing = onStartBuiltInPairing,
+                        onReconnectDaemon = onReconnectDaemon,
                         onOpenSettings = onOpenSettings
                     )
                 }
@@ -300,7 +302,8 @@ fun GalleryScreen(
 private fun SetupHealthBanner(
     storageStatus: StorageBridgeStatus,
     isDriveSignedIn: Boolean,
-    onRequestShizuku: () -> Unit,
+    onStartBuiltInPairing: () -> Unit,
+    onReconnectDaemon: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Card(
@@ -313,24 +316,28 @@ private fun SetupHealthBanner(
                 Icon(Icons.Default.WarningAmber, contentDescription = null, tint = InstaAmber)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Setup Checklist",
+                    text = "Setup Checklist (No External Apps Needed)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
 
-            val shizukuText = when (storageStatus) {
-                StorageBridgeStatus.ShizukuNotInstalled ->
-                    "1. Install Shizuku to read Insta360's hidden Android/data gallery without root."
-                StorageBridgeStatus.ShizukuNotRunning ->
-                    "1. Start Shizuku via Wireless Debugging (needed once after reboot)."
-                StorageBridgeStatus.PermissionRequired ->
-                    "1. Grant Shizuku permission so this app can inspect galleryOriginal."
-                StorageBridgeStatus.Connecting -> "1. Connecting to Shizuku storage bridge..."
-                is StorageBridgeStatus.Error -> "1. Shizuku error: ${storageStatus.message}"
-                is StorageBridgeStatus.Connected -> "1. Shizuku bridge connected."
+            val accessText = when (storageStatus) {
+                StorageBridgeStatus.PairingRequired ->
+                    "1. Tap 'Pair This Phone' below (one-time Wireless Debugging setup built right into this app)."
+                is StorageBridgeStatus.PairingListening ->
+                    if (storageStatus.detectedPort != null) {
+                        "1. Pairing port ${storageStatus.detectedPort} detected! Type the 6-digit code in our notification."
+                    } else {
+                        "1. Open Wireless debugging → Pair device with pairing code, then enter the code in our notification."
+                    }
+                StorageBridgeStatus.DaemonStopped ->
+                    "1. Helper stopped (phone rebooted). Turn Wireless debugging ON briefly and tap Reconnect."
+                StorageBridgeStatus.Connecting -> "1. Starting local gallery helper…"
+                is StorageBridgeStatus.Error -> "1. Helper error: ${storageStatus.message}"
+                is StorageBridgeStatus.Connected -> "1. Built-in gallery helper connected (Wireless Debugging can be OFF)."
             }
-            Text(shizukuText, style = MaterialTheme.typography.bodySmall)
+            Text(accessText, style = MaterialTheme.typography.bodySmall)
 
             if (!isDriveSignedIn) {
                 Text(
@@ -340,13 +347,22 @@ private fun SetupHealthBanner(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (storageStatus is StorageBridgeStatus.PermissionRequired) {
-                    Button(onClick = onRequestShizuku) {
-                        Text("Grant Shizuku")
+                when (storageStatus) {
+                    StorageBridgeStatus.PairingRequired,
+                    is StorageBridgeStatus.Error -> {
+                        Button(onClick = onStartBuiltInPairing) {
+                            Text("Pair This Phone")
+                        }
                     }
+                    StorageBridgeStatus.DaemonStopped -> {
+                        Button(onClick = onReconnectDaemon) {
+                            Text("Reconnect")
+                        }
+                    }
+                    else -> Unit
                 }
                 OutlinedButton(onClick = onOpenSettings) {
-                    Text("Open Setup & Settings")
+                    Text("Setup & Settings")
                 }
             }
         }
@@ -795,7 +811,7 @@ private fun EmptyGalleryPlaceholder(
             val hint = if (storageStatus is StorageBridgeStatus.Connected) {
                 "Download footage from your Insta360 X6 into the Insta360 app, or connect Google Drive to view cloud clips."
             } else {
-                "Connect Shizuku in Settings so this app can inspect Android/data/com.arashivision.insta360akiko/."
+                "Complete the built-in Wireless Debugging setup in Settings so this app can inspect Android/data/com.arashivision.insta360akiko/."
             }
             Text(
                 text = hint,

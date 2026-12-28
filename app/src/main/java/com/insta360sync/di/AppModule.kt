@@ -10,10 +10,11 @@ import com.insta360sync.core.drive.DriveAccessTokenProvider
 import com.insta360sync.core.drive.GoogleDriveClient
 import com.insta360sync.core.drive.LoopbackGoogleOAuthClient
 import com.insta360sync.core.storage.InstaStorageBridge
-import com.insta360sync.core.storage.shizuku.ShizukuStorageBridge
+import com.insta360sync.core.storage.adb.BuiltInAdbStorageBridge
 import com.insta360sync.core.sync.ClipThumbnailExtractor
 import com.insta360sync.core.sync.SyncOrchestrator
 import com.insta360sync.core.sync.SyncWorkScheduler
+import com.insta360sync.pairing.WirelessPairingNotificationManager
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -55,7 +56,14 @@ object AppModule {
     @Provides
     @Singleton
     fun provideInstaStorageBridge(@ApplicationContext context: Context): InstaStorageBridge =
-        ShizukuStorageBridge(context)
+        BuiltInAdbStorageBridge(context)
+
+    @Provides
+    @Singleton
+    fun provideWirelessPairingNotificationManager(
+        @ApplicationContext context: Context,
+        storageBridge: InstaStorageBridge
+    ): WirelessPairingNotificationManager = WirelessPairingNotificationManager(context, storageBridge)
 
     @Provides
     @Singleton
