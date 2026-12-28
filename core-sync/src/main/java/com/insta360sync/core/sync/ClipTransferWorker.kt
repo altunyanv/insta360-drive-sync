@@ -14,7 +14,6 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.insta360sync.core.database.SyncPreferencesRepository
@@ -29,12 +28,17 @@ class ClipTransferWorker @AssistedInject constructor(
     private val orchestrator: SyncOrchestrator
 ) : CoroutineWorker(appContext, workerParams) {
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        ensureNotificationChannel()
+        return createForegroundInfo("Preparing Insta360 sync…", 0, 100, true)
+    }
+
     override suspend fun doWork(): Result {
         val action = inputData.getString(KEY_ACTION) ?: return Result.failure()
         val clipIds = inputData.getStringArray(KEY_CLIP_IDS)?.toList().orEmpty()
 
         ensureNotificationChannel()
-        setForeground(createForegroundInfo("Preparing Insta360 sync...", 0, 100, true))
+        safeSetForeground(createForegroundInfo("Preparing Insta360 sync…", 0, 100, true))
 
         var anyFailure = false
         var lastError: String? = null
@@ -57,7 +61,7 @@ class ClipTransferWorker @AssistedInject constructor(
                         } else {
                             "Uploading ${progress.fileName} ($pct%)"
                         }
-                        setForeground(createForegroundInfo(label, pct, 100, isHashing))
+                        safeSetForeground(createForegroundInfo(label, pct, 100, isHashing))
                     }
                     if (res is SyncActionResult.Failure) {
                         anyFailure = true
@@ -67,7 +71,7 @@ class ClipTransferWorker @AssistedInject constructor(
             }
             ACTION_OFFLOAD -> {
                 for (clipId in clipIds) {
-                    setForeground(createForegroundInfo("Verifying MD5 & offloading clip...", 0, 100, true))
+                    safeSetForeground(createForegroundInfo("Verifying MD5 & offloading clip…", 0, 100, true))
                     val res = orchestrator.offloadClip(clipId)
                     if (res is SyncActionResult.Failure) {
                         anyFailure = true
@@ -86,7 +90,7 @@ class ClipTransferWorker @AssistedInject constructor(
                             val verb = if (progress.direction == TransferDirection.DOWNLOAD) "Restoring" else "Syncing"
                             "$verb ${progress.fileName} ($pct%)"
                         }
-                        setForeground(createForegroundInfo(label, pct, 100, isVerifying))
+                        safeSetForeground(createForegroundInfo(label, pct, 100, isVerifying))
                     }
                     if (res is SyncActionResult.Failure) {
                         anyFailure = true
@@ -105,6 +109,11 @@ class ClipTransferWorker @AssistedInject constructor(
         } else {
             Result.success()
         }
+    }
+
+    private suspend fun safeSetForeground(info: ForegroundInfo) {
+        // Guard against Android 14+ background FGS restrictions so transfers never crash the process
+        runCatching { setForeground(info) }
     }
 
     private fun createForegroundInfo(
@@ -176,9 +185,10 @@ class SyncWorkScheduler(
             .setRequiresBatteryNotLow(true)
             .build()
 
+        // NOTE: Do NOT call setExpedited() here — WorkManager throws IllegalArgumentException
+        // when setExpedited() is combined with requiresBatteryNotLow or requiresCharging!
         val req = OneTimeWorkRequestBuilder<ClipTransferWorker>()
             .setConstraints(constraints)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setInputData(
                 Data.Builder()
                     .putString(ClipTransferWorker.KEY_ACTION, ClipTransferWorker.ACTION_BACKUP)
@@ -200,7 +210,6 @@ class SyncWorkScheduler(
 
         val req = OneTimeWorkRequestBuilder<ClipTransferWorker>()
             .setConstraints(constraints)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setInputData(
                 Data.Builder()
                     .putString(ClipTransferWorker.KEY_ACTION, ClipTransferWorker.ACTION_RESTORE)

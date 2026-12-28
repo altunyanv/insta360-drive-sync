@@ -124,4 +124,37 @@ class Insta360ClipBundlerTest {
         assertEquals(SyncState.LOCAL_ONLY, clip.syncState)
         assertFalse(clip.canOffload)
     }
+
+    @Test
+    fun `bundles X6 INSV in Camera01 and LRV in sibling LRV folder into single clip`() {
+        val local = listOf(
+            LocalFileEntry(
+                absolutePath = "/storage/emulated/0/Android/data/com.arashivision.insta360akiko/files/Insta360OneR/galleryOriginal/Camera01/VID_20261227_133231_00_045.insv",
+                relativePath = "Insta360OneR/galleryOriginal/Camera01/VID_20261227_133231_00_045.insv",
+                fileName = "VID_20261227_133231_00_045.insv",
+                sizeBytes = 2_220_000_000L,
+                lastModifiedMs = 1_700_000_000_000L
+            ),
+            LocalFileEntry(
+                absolutePath = "/storage/emulated/0/Android/data/com.arashivision.insta360akiko/files/Insta360OneR/galleryOriginal/LRV/LRV_20261227_133231_01_045.lrv",
+                relativePath = "Insta360OneR/galleryOriginal/LRV/LRV_20261227_133231_01_045.lrv",
+                fileName = "LRV_20261227_133231_01_045.lrv",
+                sizeBytes = 179_700_000L,
+                lastModifiedMs = 1_700_000_000_000L
+            )
+        )
+
+        val clips = Insta360ClipBundler.bundle(local, emptyList())
+        assertEquals(1, clips.size)
+        assertEquals(2, clips.single().files.size)
+        assertEquals(2_399_700_000L, clips.single().totalSizeBytes)
+        assertEquals(
+            "Insta360OneR/galleryOriginal/Camera01/VID_20261227_133231_00_045.insv",
+            clips.single().files[0].relativePath
+        )
+        assertEquals(
+            "Insta360OneR/galleryOriginal/LRV/LRV_20261227_133231_01_045.lrv",
+            clips.single().files[1].relativePath
+        )
+    }
 }

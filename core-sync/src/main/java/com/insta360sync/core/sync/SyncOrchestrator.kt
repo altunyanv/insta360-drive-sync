@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.io.IOException
 
 sealed interface SyncActionResult {
@@ -44,6 +45,10 @@ class SyncOrchestrator(
     private val prefsRepo: SyncPreferencesRepository,
     private val thumbnailExtractor: ClipThumbnailExtractor
 ) {
+    private val thumbnailScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
     private val _activeTransfer = MutableStateFlow<TransferProgress?>(null)
     val activeTransfer: StateFlow<TransferProgress?> = _activeTransfer.asStateFlow()
 
@@ -126,16 +131,20 @@ class SyncOrchestrator(
             files = bundled.flatMap { clip -> clip.files.map { it.toEntity() } }
         )
 
+        // Extract thumbnails asynchronously so Scan finishes immediately and previews pop in smoothly
         if (storageBridge.status.value is StorageBridgeStatus.Connected) {
-            for (clip in bundled) {
-                if (clip.thumbnailPath == null && clip.files.any { it.isLocalPresent }) {
-                    val extracted = thumbnailExtractor.extractIfMissing(clip)
-                    if (extracted != null) {
-                        catalogDao.updateClipThumbnail(
-                            clipId = clip.clipId,
-                            thumbnailPath = extracted.thumbnailPath,
-                            durationMs = extracted.durationMs
-                        )
+            val clipsNeedingThumbs = bundled.filter { it.thumbnailPath == null && it.files.any { f -> f.isLocalPresent } }
+            if (clipsNeedingThumbs.isNotEmpty()) {
+                thumbnailScope.launch {
+                    for (clip in clipsNeedingThumbs) {
+                        val extracted = thumbnailExtractor.extractIfMissing(clip)
+                        if (extracted != null) {
+                            catalogDao.updateClipThumbnail(
+                                clipId = clip.clipId,
+                                thumbnailPath = extracted.thumbnailPath,
+                                durationMs = extracted.durationMs
+                            )
+                        }
                     }
                 }
             }

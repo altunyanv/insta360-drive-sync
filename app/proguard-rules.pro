@@ -25,8 +25,12 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Keep WorkManager HiltWorker constructors
+# Keep WorkManager HiltWorker & generated AssistedFactory classes under R8
 -keep class com.insta360sync.core.sync.ClipTransferWorker { *; }
+-keep class com.insta360sync.core.sync.ClipTransferWorker_** { *; }
+-keep class * extends androidx.work.CoroutineWorker {
+    public <init>(...);
+}
 
 # Suppress benign optional warnings from OkHttp / BouncyCastle / Conscrypt / Sun Security
 -dontwarn org.conscrypt.**

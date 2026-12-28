@@ -3,7 +3,7 @@ package com.insta360sync.core.media
 import com.insta360sync.core.model.ClipFileRole
 import com.insta360sync.core.model.MediaType
 import java.time.LocalDateTime
-import java.time.ZoneOffset
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 data class ParsedInstaFile(
@@ -40,7 +40,7 @@ object Insta360FilenameParser {
     private val DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
 
     fun parse(fileName: String, relativePath: String): ParsedInstaFile {
-        val parentDir = extractParentDir(relativePath)
+        val groupRoot = extractGalleryGroupRoot(relativePath)
         val match = STANDARD_REGEX.matchEntire(fileName)
 
         if (match != null) {
@@ -61,7 +61,7 @@ object Insta360FilenameParser {
 
             val role = classifyRole(prefix, streamCode, ext)
             val mediaType = classifyMediaType(prefix, ext)
-            val groupKey = "$parentDir::$groupPrefix:${datePart}_${timePart}_$seq"
+            val groupKey = "$groupRoot::$groupPrefix:${datePart}_${timePart}_$seq"
             val displayName = "${groupPrefix}_${datePart}_${timePart}_$seq"
 
             return ParsedInstaFile(
@@ -74,7 +74,7 @@ object Insta360FilenameParser {
             )
         }
 
-        // Fallback for unrecognized filenames: group by basename (without extension) inside parent dir
+        // Fallback for unrecognized filenames: group by basename (without extension) inside group root
         val baseName = fileName.substringBeforeLast('.', fileName)
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val role = when (ext) {
@@ -94,7 +94,7 @@ object Insta360FilenameParser {
         }
 
         return ParsedInstaFile(
-            groupKey = "$parentDir::RAW:$baseName",
+            groupKey = "$groupRoot::RAW:$baseName",
             displayName = baseName,
             captureTimeMs = null,
             role = role,
@@ -106,6 +106,30 @@ object Insta360FilenameParser {
     fun extractParentDir(relativePath: String): String {
         val normalized = relativePath.replace('\\', '/').trimStart('/')
         return normalized.substringBeforeLast('/', "")
+    }
+
+    /**
+     * Insta360 stores high-res .insv files under `.../galleryOriginal/Camera01/` (or `.../X6/Camera01/`)
+     * and low-res .lrv proxies in a sibling `.../galleryOriginal/LRV/` (or `.../X6/LRV/`) folder.
+     * Strip these media-type leaf folders when forming the logical clip grouping key so the .insv
+     * and .lrv bundle together into one clip, while each ClipFile still retains its exact relativePath.
+     */
+    fun extractGalleryGroupRoot(relativePath: String): String {
+        val parent = extractParentDir(relativePath)
+        if (parent.isBlank()) return ""
+        val segments = parent.split('/').filter { it.isNotBlank() }.toMutableList()
+        while (segments.isNotEmpty()) {
+            val last = segments.last()
+            val isMediaSubfolder = last.equals("LRV", ignoreCase = true) ||
+                last.equals("DCIM", ignoreCase = true) ||
+                last.matches(Regex("^Camera\\d+$", RegexOption.IGNORE_CASE))
+            if (isMediaSubfolder) {
+                segments.removeAt(segments.lastIndex)
+            } else {
+                break
+            }
+        }
+        return segments.joinToString("/")
     }
 
     private fun classifyRole(prefix: String, streamCode: String, ext: String): ClipFileRole {
@@ -143,7 +167,7 @@ object Insta360FilenameParser {
     private fun parseCaptureTime(datePart: String, timePart: String): Long? {
         return try {
             val ldt = LocalDateTime.parse("$datePart$timePart", DATE_TIME_FMT)
-            ldt.toInstant(ZoneOffset.UTC).toEpochMilli()
+            ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         } catch (_: Throwable) {
             null
         }
