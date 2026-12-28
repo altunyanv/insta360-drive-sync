@@ -140,9 +140,23 @@ fun SettingsScreen(
                         color = if (state.storageStatus is StorageBridgeStatus.Connected) SyncedGreen else InstaAmber
                     )
 
+                    val usbDebuggingOn = remember(state.storageStatus) {
+                        runCatching {
+                            Settings.Global.getInt(
+                                context.contentResolver,
+                                Settings.Global.ADB_ENABLED,
+                                0
+                            ) == 1
+                        }.getOrDefault(false)
+                    }
+
                     if (state.storageStatus is StorageBridgeStatus.Connected) {
                         Text(
-                            text = "You can safely turn Wireless Debugging OFF now — our local helper stays active until your phone reboots.",
+                            text = if (usbDebuggingOn) {
+                                "USB debugging is ON — you can safely turn Wireless debugging OFF now; the helper stays active off Wi-Fi until your phone reboots."
+                            } else {
+                                "Wi-Fi mode: USB debugging is OFF, so Android stops the helper when you leave Wi-Fi or turn Wireless debugging OFF (safe for Wi-Fi-only sync). Keep USB debugging ON in Developer options if you want it to stay active off Wi-Fi."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -153,6 +167,12 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    } else if (state.storageStatus is StorageBridgeStatus.DaemonStopped) {
+                        Text(
+                            text = "Connect to Wi-Fi, toggle Wireless debugging ON, and tap Reconnect. Tip: Add the 'Wireless debugging' Quick Settings tile in Developer options for 1-tap access.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
                         Text(
                             text = "How one-time pairing works: Tap 'Pair via Notification', turn ON Wireless debugging in Developer options, tap 'Pair device with pairing code', and type the 6-digit code straight into our notification.",

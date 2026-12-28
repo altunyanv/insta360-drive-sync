@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -412,17 +413,32 @@ class BuiltInAdbStorageBridge(
             val daemonClass = InstaFileDaemon::class.java.name
             val shellCmd = buildString {
                 append("APK=\$(pm path ").append(pkg).append(" | head -n 1 | cut -d: -f2); ")
-                append("nohup sh -c \"CLASSPATH='\$APK' app_process / ")
+                append("TMP_APK=/data/local/tmp/insta360sync_daemon.apk; ")
+                append("rm -f \"\$TMP_APK\" && cp \"\$APK\" \"\$TMP_APK\" && chmod 400 \"\$TMP_APK\"; ")
+                append("pkill -f ").append(daemonClass).append(" >/dev/null 2>&1 || true; ")
+                append("if command -v setsid >/dev/null 2>&1; then ")
+                append("setsid sh -c \"CLASSPATH='\$TMP_APK' app_process / ")
                 append(daemonClass).append(" ").append(port).append(" ").append(token)
-                append(" >/dev/null 2>&1\" </dev/null >/dev/null 2>&1 & ")
-                append("exit\n")
+                append(" </dev/null >/dev/null 2>&1\" </dev/null >/dev/null 2>&1 & ")
+                append("else ")
+                append("nohup sh -c \"CLASSPATH='\$TMP_APK' app_process / ")
+                append(daemonClass).append(" ").append(port).append(" ").append(token)
+                append(" </dev/null >/dev/null 2>&1\" </dev/null >/dev/null 2>&1 & ")
+                append("fi; ")
+                append("echo INSTA_DAEMON\"\"_LAUNCHED; exit\n")
             }
 
             adbManager.openStream("shell:").use { stream ->
                 val out = stream.openOutputStream()
                 out.write(shellCmd.toByteArray(Charsets.UTF_8))
                 out.flush()
-                delay(400L)
+                withTimeoutOrNull(4_000L) {
+                    val reader = stream.openInputStream().bufferedReader()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.contains("INSTA_DAEMON_LAUNCHED")) break
+                    }
+                }
             }
         } finally {
             // Immediately close ADB session so the user can turn Wireless Debugging OFF safely
