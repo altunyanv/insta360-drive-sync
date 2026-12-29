@@ -157,4 +157,26 @@ class Insta360ClipBundlerTest {
             clips.single().files[1].relativePath
         )
     }
+
+    @Test
+    fun `allows verify-and-offload when SYNCED clip was found on Drive without cached local MD5`() {
+        val vidRel = "Insta360OneR/galleryOriginal/Camera01/VID_20261031_145113_00_010.insv"
+        val lrvRel = "Insta360OneR/galleryOriginal/LRV/LRV_20261031_145113_01_010.lrv"
+        val local = listOf(
+            LocalFileEntry("/abs/$vidRel", vidRel, "VID_20261031_145113_00_010.insv", 4_400_000_000L, 1000L),
+            LocalFileEntry("/abs/$lrvRel", lrvRel, "LRV_20261031_145113_01_010.lrv", 180_000_000L, 1000L)
+        )
+        val remote = listOf(
+            RemoteFileEntry("drv-1", "VID_20261031_145113_00_010.insv", vidRel, 4_400_000_000L, "deadbeef111", 2000L),
+            RemoteFileEntry("drv-2", "LRV_20261031_145113_01_010.lrv", lrvRel, 180_000_000L, "deadbeef222", 2000L)
+        )
+
+        // No existing localMd5 cached in Room (e.g. interrupted right after Drive finished, or after Scan)
+        val clips = Insta360ClipBundler.bundle(local, remote, existingByPath = emptyMap())
+        val clip = clips.single()
+
+        assertEquals(SyncState.SYNCED, clip.syncState)
+        assertTrue(clip.canOffload)
+        assertFalse(clip.files.all { it.isVerifiedOnDrive })
+    }
 }

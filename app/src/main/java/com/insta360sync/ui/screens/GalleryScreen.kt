@@ -755,6 +755,7 @@ private fun ClipDetailSheetContent(
                 }
             }
             if (clip.canOffload) {
+                val needsFreshMd5 = !clip.files.all { it.isVerifiedOnDrive }
                 OutlinedButton(
                     enabled = !safeModeReadOnly,
                     onClick = onOffload,
@@ -762,7 +763,13 @@ private fun ClipDetailSheetContent(
                 ) {
                     Icon(Icons.Default.CleaningServices, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (safeModeReadOnly) "Offload (Safe Mode)" else "Offload")
+                    Text(
+                        when {
+                            safeModeReadOnly -> "Offload (Safe Mode)"
+                            needsFreshMd5 -> "Verify & Offload"
+                            else -> "Offload"
+                        }
+                    )
                 }
             }
             if (clip.canRestore) {

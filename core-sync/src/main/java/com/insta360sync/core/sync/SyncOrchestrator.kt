@@ -337,7 +337,10 @@ class SyncOrchestrator(
      * Safely offloads (deletes) local copies ONLY when Safe Mode is disabled AND every file
      * in the clip bundle passes a fresh remote Drive check (not trashed, matching size & MD5).
      */
-    suspend fun offloadClip(clipId: String): SyncActionResult {
+    suspend fun offloadClip(
+        clipId: String,
+        onProgress: suspend (TransferProgress) -> Unit = {}
+    ): SyncActionResult {
         val settings = prefsRepo.getCurrentSettings()
         if (settings.safeModeReadOnly) {
             return SyncActionResult.Failure(
@@ -346,6 +349,14 @@ class SyncOrchestrator(
         }
         if (!tokenProvider.isSignedIn()) {
             return SyncActionResult.Failure("Connect Google Drive to verify cloud backups before offloading.")
+        }
+        if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+            storageBridge.refreshConnection()
+            if (storageBridge.status.value !is StorageBridgeStatus.Connected) {
+                return SyncActionResult.Failure(
+                    "Gallery helper is stopped. Connect to Wi-Fi, enable Wireless debugging, and tap Reconnect in Settings."
+                )
+            }
         }
 
         val clipWithFiles = catalogDao.getClipById(clipId)
@@ -356,50 +367,80 @@ class SyncOrchestrator(
             return SyncActionResult.Failure("Clip contains no files.")
         }
 
-        thumbnailExtractor.extractIfMissing(clip)?.let { extracted ->
-            catalogDao.updateClipThumbnail(clipId, extracted.thumbnailPath, extracted.durationMs)
+        try {
+            // Phase 1: Fresh verification of EVERY file in the bundle BEFORE deleting anything
+            for (file in clip.files) {
+                val driveId = file.driveFileId ?: run {
+                    val msg = "Cannot offload: ${file.fileName} is not uploaded to Drive."
+                    catalogDao.updateClipState(clipId, SyncState.ERROR.name, msg)
+                    return SyncActionResult.Failure(msg)
+                }
+                val absPath = file.localAbsolutePath
+                    ?: return SyncActionResult.Failure("Cannot offload: ${file.fileName} is missing locally.")
+
+                val localSize = storageBridge.getFileSize(absPath)
+                val verifyProgress = TransferProgress(
+                    clipId = clipId,
+                    clipFileId = file.id,
+                    fileName = file.fileName,
+                    direction = TransferDirection.UPLOAD,
+                    bytesTransferred = 0L,
+                    totalBytes = localSize.coerceAtLeast(0L),
+                    bytesPerSecond = 0L,
+                    status = TransferStatus.RUNNING,
+                    phaseLabel = "Verifying MD5 before offload"
+                )
+                _activeTransfer.value = verifyProgress
+                onProgress(verifyProgress)
+
+                val localMd5 = file.localMd5 ?: storageBridge.computeMd5(absPath)
+                val freshRemote = driveClient.getFileMetadata(driveId) ?: run {
+                    val msg = "Offload aborted: ${file.fileName} was not found on Google Drive. Re-upload it first."
+                    catalogDao.updateClipState(clipId, SyncState.ERROR.name, msg)
+                    return SyncActionResult.Failure(msg)
+                }
+
+                if (freshRemote.trashed) {
+                    val msg = "Offload aborted: ${file.fileName} is in Google Drive Trash."
+                    catalogDao.updateClipState(clipId, SyncState.ERROR.name, msg)
+                    return SyncActionResult.Failure(msg)
+                }
+                if (freshRemote.sizeBytes != localSize) {
+                    val msg = "Offload aborted: size mismatch for ${file.fileName} (local=$localSize, Drive=${freshRemote.sizeBytes}). Re-upload to fix."
+                    catalogDao.updateClipState(clipId, SyncState.ERROR.name, msg)
+                    return SyncActionResult.Failure(msg)
+                }
+                if (freshRemote.md5Checksum.isNullOrBlank() ||
+                    !freshRemote.md5Checksum.equals(localMd5, ignoreCase = true)
+                ) {
+                    val msg = "Offload aborted: MD5 mismatch for ${file.fileName}. Re-upload to fix."
+                    catalogDao.updateClipState(clipId, SyncState.ERROR.name, msg)
+                    return SyncActionResult.Failure(msg)
+                }
+            }
+
+            // Phase 2: All files verified on Drive — delete local copies atomically per clip
+            for (file in clip.files) {
+                val absPath = file.localAbsolutePath ?: continue
+                val deleted = storageBridge.deleteFile(absPath)
+                if (!deleted) {
+                    return SyncActionResult.Failure("Failed to delete local file ${file.fileName} via gallery helper.")
+                }
+                catalogDao.markFileOffloaded(file.id)
+            }
+
+            catalogDao.updateClipState(clipId, SyncState.CLOUD_ONLY.name, null)
+            return SyncActionResult.Success(
+                message = "Safely offloaded ${clip.displayName} (${formatBytes(clip.totalSizeBytes)} freed).",
+                insta360ReloadRecommended = true
+            )
+        } catch (t: Throwable) {
+            val msg = t.message ?: "Offload verification failed"
+            catalogDao.updateClipState(clipId, SyncState.ERROR.name, msg)
+            return SyncActionResult.Failure(msg)
+        } finally {
+            _activeTransfer.value = null
         }
-
-        // Phase 1: Fresh verification of EVERY file in the bundle BEFORE deleting anything
-        for (file in clip.files) {
-            val driveId = file.driveFileId
-                ?: return SyncActionResult.Failure("Cannot offload: ${file.fileName} is not uploaded to Drive.")
-            val absPath = file.localAbsolutePath
-                ?: return SyncActionResult.Failure("Cannot offload: ${file.fileName} is missing locally.")
-
-            val localSize = storageBridge.getFileSize(absPath)
-            val localMd5 = file.localMd5 ?: storageBridge.computeMd5(absPath)
-            val freshRemote = driveClient.getFileMetadata(driveId)
-                ?: return SyncActionResult.Failure("Offload aborted: ${file.fileName} was not found on Google Drive.")
-
-            if (freshRemote.trashed) {
-                return SyncActionResult.Failure("Offload aborted: ${file.fileName} is in Google Drive Trash.")
-            }
-            if (freshRemote.sizeBytes != localSize) {
-                return SyncActionResult.Failure("Offload aborted: size mismatch for ${file.fileName}.")
-            }
-            if (freshRemote.md5Checksum.isNullOrBlank() ||
-                !freshRemote.md5Checksum.equals(localMd5, ignoreCase = true)
-            ) {
-                return SyncActionResult.Failure("Offload aborted: MD5 verification failed for ${file.fileName}.")
-            }
-        }
-
-        // Phase 2: All files verified on Drive — delete local copies atomically per clip
-        for (file in clip.files) {
-            val absPath = file.localAbsolutePath ?: continue
-            val deleted = storageBridge.deleteFile(absPath)
-            if (!deleted) {
-                return SyncActionResult.Failure("Failed to delete local file ${file.fileName} via Shizuku.")
-            }
-            catalogDao.markFileOffloaded(file.id)
-        }
-
-        catalogDao.updateClipState(clipId, SyncState.CLOUD_ONLY.name, null)
-        return SyncActionResult.Success(
-            message = "Safely offloaded ${clip.displayName} (${formatBytes(clip.totalSizeBytes)} freed).",
-            insta360ReloadRecommended = true
-        )
     }
 
     suspend fun restoreClip(

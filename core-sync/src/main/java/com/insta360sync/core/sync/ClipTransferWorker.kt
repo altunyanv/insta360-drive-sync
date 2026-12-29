@@ -89,7 +89,11 @@ class ClipTransferWorker @AssistedInject constructor(
                 ACTION_OFFLOAD -> {
                     for (clipId in clipIds) {
                         safeSetForeground(createForegroundInfo("Verifying MD5 & offloading clip…", 0, 100, true))
-                        val res = orchestrator.offloadClip(clipId)
+                        val res = orchestrator.offloadClip(clipId) { progress ->
+                            safeSetForeground(
+                                createForegroundInfo("${progress.phaseLabel}: ${progress.fileName}", 0, 100, true)
+                            )
+                        }
                         if (res is SyncActionResult.Failure) {
                             anyFailure = true
                             lastError = res.reason

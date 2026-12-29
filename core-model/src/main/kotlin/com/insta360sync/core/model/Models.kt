@@ -126,6 +126,20 @@ data class ClipFile(
             !remoteMd5.isNullOrBlank() &&
             !localMd5.isNullOrBlank() &&
             remoteMd5.equals(localMd5, ignoreCase = true)
+
+    /**
+     * True when the file exists both locally and on Drive with matching size and no MD5 conflict.
+     * Offload always computes any missing local MD5 and verifies fresh against Drive before deleting.
+     */
+    val isEligibleForOffload: Boolean
+        get() = isLocalPresent &&
+            isRemotePresent &&
+            !driveFileId.isNullOrBlank() &&
+            remoteSizeBytes != null &&
+            localSizeBytes != null &&
+            remoteSizeBytes == localSizeBytes &&
+            !remoteMd5.isNullOrBlank() &&
+            (localMd5.isNullOrBlank() || remoteMd5.equals(localMd5, ignoreCase = true))
 }
 
 /**
@@ -153,7 +167,7 @@ data class MediaClip(
     val canOffload: Boolean
         get() = syncState == SyncState.SYNCED &&
             files.isNotEmpty() &&
-            files.all { it.isVerifiedOnDrive && it.isLocalPresent }
+            files.all { it.isEligibleForOffload }
 
     val canRestore: Boolean
         get() = syncState == SyncState.CLOUD_ONLY &&
